@@ -1,0 +1,122 @@
+# Builds the signed Stalow Music release APK and the update file the app checks (stalow-music.json).
+#
+# Repository secrets (Settings > Secrets and variables > Actions):
+#   KEYSTORE_BASE64   base64 of the "Stalow Music" release keystore (PKCS12): base64 -w0 release.keystore
+#   STORE_PASSWORD    the keystore password
+#   KEY_ALIAS         the key alias in it
+#   KEY_PASSWORD      the key password (often the same as STORE_PASSWORD)
+#   ZEMER_SIG_MASTER  optional: the request-signing master; without it the APK has no native request signer
+#
+# The build fails if the APK is not signed with the same certificate as the version on the website: phones refuse
+# an update signed with another key. The result is the "stalow-music-release" artifact (apk + json), which is then
+# copied into the website's downloads folder.
+name: Android release
+
+on:
+  workflow_dispatch:
+    inputs:
+      notes:
+        description: "What changed in this version (shown in the app's update prompt)"
+        required: false
+        default: ""
+  push:
+    branches: ["main", "ccr-*"]
+    paths:
+      - "android/**"
+      - ".github/workflows/android-release.yml"
+
+concurrency:
+  group: android-release-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: android
+    env:
+      STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+      KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+      KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+      ZEMER_SIG_MASTER: ${{ secrets.ZEMER_SIG_MASTER }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Check the signing secrets
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+        run: |
+          missing=""
+          for v in KEYSTORE_BASE64 STORE_PASSWORD KEY_ALIAS KEY_PASSWORD; do
+            [ -n "${!v}" ] || missing="$missing $v"
+          done
+          if [ -n "$missing" ]; then
+            echo "::error::Missing repository secrets:$missing (Settings > Secrets and variables > Actions)"
+            exit 1
+          fi
+          mkdir -p app/keystore
+          echo "$KEYSTORE_BASE64" | base64 -d > app/keystore/release.keystore
+          printf 'storeFile=keystore/release.keystore\n' > app/keystore.properties
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - uses: android-actions/setup-android@v3
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Unit tests (playback errors)
+        run: ./gradlew --no-daemon :app:testDebugUnitTest --tests '*PlaybackErrorsTest' --tests '*ExpiredUrlRefreshTest'
+
+      - name: Build the release APK
+        run: ./gradlew --no-daemon :app:assembleRelease
+
+      - name: Same signing key as the version on the website
+        run: |
+          APKSIGNER="$(ls "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -1)"
+          NEW="$("$APKSIGNER" verify --print-certs app/build/outputs/apk/release/app-release.apk | grep -m1 'SHA-256 digest' | awk '{print $NF}')"
+          curl -fsSL -o /tmp/live.apk https://stalow.netlify.app/downloads/stalow-music.apk
+          LIVE="$("$APKSIGNER" verify --print-certs /tmp/live.apk | grep -m1 'SHA-256 digest' | awk '{print $NF}')"
+          echo "new: $NEW"; echo "live: $LIVE"
+          if [ -z "$NEW" ] || [ "$NEW" != "$LIVE" ]; then
+            echo "::error::The APK is signed with a different key than the version on the website; phones would refuse it."
+            exit 1
+          fi
+
+      - name: Persisted-queue classes kept by R8
+        run: bash scripts/check-persisted-queue-keep.sh app/build/outputs/apk/release/app-release.apk
+
+      - name: Make the update files
+        env:
+          NOTES: ${{ github.event.inputs.notes }}
+        run: |
+          APK=app/build/outputs/apk/release/app-release.apk
+          CODE=$(grep -E '^\s*versionCode = ' app/build.gradle.kts | head -1 | grep -oE '[0-9]+')
+          NAME=$(grep -E '^\s*versionName = ' app/build.gradle.kts | head -1 | sed -E 's/.*"(.*)".*/\1/')
+          mkdir -p release
+          cp "$APK" release/stalow-music.apk
+          SHA=$(sha256sum release/stalow-music.apk | cut -d' ' -f1)
+          SIZE=$(stat -c%s release/stalow-music.apk)
+          python3 - "$CODE" "$NAME" "$SHA" "$SIZE" "$NOTES" > release/stalow-music.json <<'PY'
+          import json, sys
+          code, name, sha, size, notes = sys.argv[1:6]
+          print(json.dumps({"versionCode": int(code), "versionName": name, "apk": "stalow-music.apk",
+                            "sha256": sha, "size": int(size), "notes": notes}, ensure_ascii=False))
+          PY
+          cat release/stalow-music.json
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: stalow-music-release
+          path: android/release/
+          retention-days: 30
+
+      - name: Remove the keystore
+        if: always()
+        run: rm -f app/keystore/release.keystore app/keystore.properties
