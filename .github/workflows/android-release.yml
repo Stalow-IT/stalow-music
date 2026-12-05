@@ -29,6 +29,9 @@ concurrency:
   group: android-release-${{ github.ref }}
   cancel-in-progress: true
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -42,7 +45,7 @@ jobs:
       KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
       ZEMER_SIG_MASTER: ${{ secrets.ZEMER_SIG_MASTER }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           fetch-depth: 0
 
@@ -116,6 +119,20 @@ jobs:
           name: stalow-music-release
           path: android/release/
           retention-days: 30
+
+      # The same two files on their own branch (one commit, replaced each build), so they can be fetched with plain git.
+      - name: Put the files on the android-release-build branch
+        run: |
+          SRC_SHA="$(git rev-parse HEAD)"
+          cd release
+          git init -q
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -q -b android-release-build
+          git add stalow-music.apk stalow-music.json
+          git commit -q -m "Android release build from $SRC_SHA (run ${{ github.run_number }})"
+          git push -q -f "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" android-release-build
+          rm -rf .git
 
       - name: Remove the keystore
         if: always()
