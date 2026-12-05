@@ -595,6 +595,7 @@ class MusicService :
                     addAnalyticsListener(PlaybackStatsListener(false, this@MusicService))
                     addAnalyticsListener(PlaybackReport.Listener()) // Settings > Playback report
                     addAnalyticsListener(slowStreamGuard)
+                    addAnalyticsListener(expiredLinkGuard)
                     setOffloadEnabled(dataStore.get(AudioOffload, false))
                 }
 
@@ -2145,6 +2146,42 @@ class MusicService :
             if (timeouts.size >= 2) {
                 timeouts.clear()
                 recoverSlowStream(id)
+            }
+        }
+    }
+
+    /**
+     * Stalow: a stream link that expires (HTTP 403/410) while lots is still buffered. The loader keeps retrying the
+     * same dead link and no player error arrives until the buffer is empty, so [onPlayerError]'s refresh came far too
+     * late (a playback report: 403 every 5 s for over an hour on a long podcast, then playback stopped). Dropping the
+     * cached link here makes the loader's next retry resolve a fresh one through the normal resolver, while the sound
+     * keeps playing from the buffer. From the second refresh on, the same escalation as [handleExpiredUrlError]
+     * (skip WEB_REMIX, re-check the cipher config). RELAY (deterministic links), SABR (own registry) and Google Drive
+     * (no cached link) are left alone; [ExpiredUrlRefresh] caps the attempts so a link that cannot be fixed still
+     * reaches the normal player-error path.
+     */
+    private val expiredUrlRefresh = ExpiredUrlRefresh()
+    private val expiredLinkGuard = object : androidx.media3.exoplayer.analytics.AnalyticsListener {
+        override fun onLoadError(
+            eventTime: androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime,
+            loadEventInfo: androidx.media3.exoplayer.source.LoadEventInfo,
+            mediaLoadData: androidx.media3.exoplayer.source.MediaLoadData,
+            error: java.io.IOException,
+            wasCanceled: Boolean,
+        ) {
+            if (wasCanceled || !PlaybackErrors.isExpiredStreamUrl(error)) return
+            if (relayModeNow == true || sabrModeNow == true) return
+            val key = loadEventInfo.dataSpec.key ?: return
+            if (com.jtech.zemer.accounts.DriveMedia.isDrive(key)) return
+            val attempt = expiredUrlRefresh.shouldRefresh(key, android.os.SystemClock.elapsedRealtime()) ?: return
+            PlaybackReport.add("stream link for $key expired (HTTP ${PlaybackErrors.httpStatus(error)}): fetching a fresh one while playing from the buffer (try $attempt)")
+            DownloadUtil.invalidateUrl(key)
+            // Escalate for a plain audio key only: video renditions resolve their own way (VideoModeController).
+            if (attempt >= 2 && VideoRendition.baseVideoId(key) == key) {
+                YTPlayerUtils.markWebRemixFailed(key)
+                scope.launch {
+                    if (CipherDeobfuscator.onStreamRejected()) YTPlayerUtils.clearWebRemixFailures()
+                }
             }
         }
     }

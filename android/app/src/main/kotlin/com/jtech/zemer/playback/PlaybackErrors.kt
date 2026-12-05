@@ -53,3 +53,36 @@ class CorruptMediaRetry {
         return true
     }
 }
+
+/**
+ * A stream link that expires while the player still has plenty buffered. ExoPlayer's loader retries a 403 every few
+ * seconds with the SAME cached link and only reports a player error once the buffer runs dry, so a long podcast kept
+ * 403ing for over an hour (a playback report: "Response code: 403" every 5 s, buffer draining) before anything
+ * re-resolved it. [shouldRefresh] says when to drop the cached link so the loader's next retry resolves a fresh one,
+ * without interrupting what is playing: at most once per [minGapMs] for a key (the retry after a refresh must get
+ * the chance to use the new link), and at most [maxPerKey] times in one series, so a link that cannot be fixed still
+ * reaches the normal player-error handling. A series ends after [resetAfterMs] without a refresh (a progressive load
+ * only completes at the end of the file, so success is not a usable signal; links last hours, so a later expiry in
+ * the same item starts a new series).
+ */
+class ExpiredUrlRefresh(
+    private val minGapMs: Long = 15_000,
+    private val maxPerKey: Int = 4,
+    private val resetAfterMs: Long = 10 * 60_000,
+) {
+    private val lastAt = HashMap<String, Long>()
+    private val count = HashMap<String, Int>()
+
+    /** The refresh attempt number (1-based) for [key] at [nowMs], or null when no refresh should happen now. */
+    @Synchronized
+    fun shouldRefresh(key: String, nowMs: Long): Int? {
+        val last = lastAt[key]
+        if (last != null && nowMs - last < minGapMs) return null
+        if (last != null && nowMs - last > resetAfterMs) count.remove(key)
+        val n = (count[key] ?: 0) + 1
+        if (n > maxPerKey) return null
+        lastAt[key] = nowMs
+        count[key] = n
+        return n
+    }
+}
