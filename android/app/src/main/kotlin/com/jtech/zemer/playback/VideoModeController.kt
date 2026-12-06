@@ -224,6 +224,39 @@ class VideoModeController(
     @Volatile
     private var autoVideoPaused = false
 
+    /**
+     * The user started something from a list (a tap, not the queue moving on): it may start as video again,
+     * even an item that already started as video earlier in this session. Without clearing [autoStartedId],
+     * re-opening a half-heard podcast played only its sound.
+     */
+    fun onUserPlay() {
+        autoStartedId = null
+        pauseAutoVideo(false)
+    }
+
+    // The item that was in video when the app went to the background; video comes back for it on return.
+    private var videoBeforeBackgroundId: String? = null
+
+    /** The app left the screen: video stops (an invisible video would keep downloading), remembered for the return. */
+    fun onAppBackground() {
+        videoBeforeBackgroundId = if (_isVideoMode.value) service.currentMediaMetadata.value?.id else null
+        setVideoMode(false, "app went to the background")
+    }
+
+    /**
+     * The app is on screen again: the same item goes back to video, if the player is open (not shrunk to the
+     * mini bar). Before, it stayed sound only, and only the Audio / Video choice brought the picture back.
+     */
+    fun onAppForeground() {
+        val id = videoBeforeBackgroundId ?: return
+        videoBeforeBackgroundId = null
+        mainHandler.post {
+            if (!autoVideoPaused && service.currentMediaMetadata.value?.id == id && !_isVideoMode.value) {
+                setVideoMode(true, "app came back")
+            }
+        }
+    }
+
     /** The player was shrunk (paused = true) or opened / something new was played (false). */
     fun pauseAutoVideo(paused: Boolean) {
         autoVideoPaused = paused

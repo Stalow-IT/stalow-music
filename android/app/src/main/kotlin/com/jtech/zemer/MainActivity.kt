@@ -350,6 +350,8 @@ class MainActivity : ComponentActivity() {
                     playerConnection?.dispose()
                     playerConnection =
                         PlayerConnection(this@MainActivity, service, database, lifecycleScope)
+                    // Back on screen: an item that was in video when the app left goes back to video.
+                    playerConnection?.onAppForeground()
                 }
             }
 
@@ -465,7 +467,7 @@ class MainActivity : ComponentActivity() {
         // Backgrounding reverts video mode to audio: an invisible muxed stream would keep downloading
         // and decoding (the same waste the lyrics-sheet revert exists for). Audio continues seamlessly;
         // orientation changes never pass here (configChanges handles them, no Activity restart).
-        playerConnection?.setVideoMode(false, "app went to the background")
+        playerConnection?.onAppBackground()
         try {
             unbindService(serviceConnection)
         } catch (e: IllegalArgumentException) {

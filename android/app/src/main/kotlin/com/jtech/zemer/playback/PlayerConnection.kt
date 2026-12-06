@@ -131,6 +131,8 @@ class PlayerConnection(
     /** The user's Video / Audio only choice: switches now and is remembered for the next videos and podcasts. */
     fun chooseVideo(video: Boolean) = service.videoModeController.chooseVideo(video)
     fun pauseAutoVideo(paused: Boolean) = service.videoModeController.pauseAutoVideo(paused)
+    fun onAppBackground() = service.videoModeController.onAppBackground()
+    fun onAppForeground() = service.videoModeController.onAppForeground()
     // The quality switcher (beyond-720p): the current item's selectable ladder + active rung label.
     val videoQualities = service.videoModeController.videoQualities
     val currentVideoQuality = service.videoModeController.currentVideoQuality
@@ -156,7 +158,7 @@ class PlayerConnection(
     }
 
     fun playQueue(queue: Queue) {
-        service.videoModeController.pauseAutoVideo(false) // the user chose something: it may start as video
+        service.videoModeController.onUserPlay() // the user chose something: it may start as video
         // The tapped item is "preparing" until the player renders it, so its card shows a loading spinner
         // instead of a hanging play button. preparingItemId is the preload for most queues, and the
         // startIndex item for a ListQueue (episodes/one-off plays, which carry no preload).
