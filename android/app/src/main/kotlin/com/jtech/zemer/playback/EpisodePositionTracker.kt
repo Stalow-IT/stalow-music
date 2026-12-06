@@ -35,6 +35,18 @@ class EpisodePositionTracker(
 ) {
     private var positionSaverJob: Job? = null
 
+    // Stalow: saved positions kept in memory (kept current by Room's flow), so the resume seek happens in the
+    // track-change callback itself. Reading the database first left the item playing from 0 for several seconds
+    // and then jumping (a playback report: READY at 0s, then BUFFERING at 3289s six seconds later).
+    @Volatile
+    private var knownPositions: Map<String, Long> = emptyMap()
+
+    init {
+        scope.launch(Dispatchers.IO) {
+            database.allResumePositions().collect { knownPositions = it }
+        }
+    }
+
     // The episode currently being tracked and its most recent known position. A track-to-track SWITCH
     // fires no pause, so the periodic/pause saves never capture the outgoing episode's final position -
     // [onTransition] flushes this remembered value before moving on (Metrolist's approach: "always save"
@@ -73,6 +85,15 @@ class EpisodePositionTracker(
             startPositionSaver()
             // Known episode length (seconds -> ms), if the metadata carries it, for the completion check.
             val durationMs = meta.duration.takeIf { it > 0 }?.times(1000L)
+            knownPositions[id]?.let { known ->
+                if (EpisodeResume.shouldResume(known, durationMs) &&
+                    player.currentPosition < EpisodeResume.RESUME_EDGE_MS
+                ) {
+                    player.seekTo(known)
+                    return
+                }
+            }
+            // Not known in memory yet (the first read has not finished): the database path below.
             scope.launch {
                 delay(100) // let playback start before seeking (Metrolist)
                 val saved = database.episodePosition(id) ?: 0L

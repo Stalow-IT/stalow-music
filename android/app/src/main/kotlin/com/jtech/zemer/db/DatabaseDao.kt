@@ -1286,6 +1286,11 @@ interface DatabaseDao {
     @Query("SELECT lastPositionMs FROM song WHERE id = :songId")
     suspend fun episodePosition(songId: String): Long?
 
+    /** Every item with a saved resume position (episodes and long items) -> that position (ms). Lets the player
+     *  start such an item at its place at once, without a database read on the track change. */
+    @Query("SELECT id, lastPositionMs FROM song WHERE lastPositionMs > 0")
+    fun allResumePositions(): Flow<Map<@MapColumn("id") String, @MapColumn("lastPositionMs") Long>>
+
     /** In-progress episodes -> their saved resume position (ms). Drives the "X left" row hint. */
     @Query("SELECT id, lastPositionMs FROM song WHERE isEpisode = 1 AND lastPositionMs > 0")
     fun episodeResumePositions(): Flow<Map<@MapColumn("id") String, @MapColumn("lastPositionMs") Long>>
