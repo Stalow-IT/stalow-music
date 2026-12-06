@@ -564,7 +564,8 @@ class MusicService :
                     // so a weak or dropping connection does not stop playback. The bytes go through the
                     // song cache, which removes the oldest songs automatically (Settings > Storage).
                     // Start-up stays fast: playback still begins after ~750 ms of audio.
-                    DefaultLoadControl
+                    // Stalow: CrawlAwareLoadControl waits for a longer stretch when the sound keeps running dry.
+                    CrawlAwareLoadControl(DefaultLoadControl
                         .Builder()
                         .setBufferDurationsMs(
                             PlaybackBuffering.MIN_BUFFER_MS,
@@ -574,7 +575,7 @@ class MusicService :
                         )
                         .setTargetBufferBytes(PlaybackBuffering.TARGET_BUFFER_BYTES)
                         .setPrioritizeTimeOverSizeThresholds(false)
-                        .build(),
+                        .build()),
                 )
                 .setHandleAudioBecomingNoisy(true)
                 .setWakeMode(C.WAKE_MODE_NETWORK)
@@ -2113,7 +2114,9 @@ class MusicService :
 
     // Stalow: which client served each item's audio stream (for the slow-stream recovery below).
     private val streamClientById = java.util.concurrent.ConcurrentHashMap<String, String>()
-    private val slowRecoveries = java.util.concurrent.ConcurrentHashMap<String, Int>()
+    // mediaId -> (tries used, when the first of them was made). The tries come back after SLOW_TRIES_RESET_MS:
+    // they used to be spent for the whole session, so a long item that crawled again later never switched.
+    private val slowRecoveries = java.util.concurrent.ConcurrentHashMap<String, Pair<Int, Long>>()
 
     /**
      * Stalow: a stream that crawls instead of failing. A playback report showed the audio arriving at
@@ -2187,8 +2190,15 @@ class MusicService :
     }
 
     private fun recoverSlowStream(mediaId: String) {
-        val tries = slowRecoveries.merge(mediaId, 1, Int::plus) ?: 1
-        if (tries > 3) return
+        val now = android.os.SystemClock.elapsedRealtime()
+        val (tries, _) = slowRecoveries.compute(mediaId) { _, prior ->
+            if (prior == null || now - prior.second > SLOW_TRIES_RESET_MS) 1 to now else (prior.first + 1) to prior.second
+        }!!
+        if (tries > 3) {
+            // Once per series, so the report says why nothing more is tried (it used to stay silent).
+            if (tries == 4) PlaybackReport.add("stream for $mediaId still crawls after 3 other sources: the connection itself seems slow; trying again in a few minutes")
+            return
+        }
         val client = streamClientById[mediaId]
         PlaybackReport.add("stream for $mediaId crawls (${client ?: "unknown client"}): trying another source (try $tries of 3)")
         if (client != null) YTPlayerUtils.markSlowClient(mediaId, client)
@@ -3529,6 +3539,8 @@ class MusicService :
         // on the telemetry `play` event (mirrors ShowMediaInfo's isWebStream set).
         val WEB_STREAM_CLIENTS = setOf("WEB_REMIX", "WEB_CREATOR", "TVHTML5", "TVHTML5_SIMPLY", "MWEB", "WEB")
         const val CHUNK_LENGTH = 512 * 1024L
+        /** After this, an item whose stream crawls may try other sources again (see recoverSlowStream). */
+        const val SLOW_TRIES_RESET_MS = 5 * 60_000L
         // How long after a video→audio revert a player error is treated as the revert's own transient
         // re-prepare failure (recover via URL refresh) rather than a normal unrecoverable error.
         private const val REVERT_RECOVERY_WINDOW_MS = 6_000L
