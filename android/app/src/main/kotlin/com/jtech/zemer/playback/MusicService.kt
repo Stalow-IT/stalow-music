@@ -869,8 +869,11 @@ class MusicService :
                     bufferedAheadMs = player.totalBufferedDuration,
                 )
                 if (wasNeeded != PlaybackBandwidth.needed) PlaybackReport.add("downloads ${if (PlaybackBandwidth.needed) "slowed (playback short of buffer)" else "at full speed"}")
-                // Every 10 s while playing: a snapshot of the situation.
-                if (player.playWhenReady && (System.currentTimeMillis() / 1000) % 10 == 0L) {
+                // A snapshot of the situation while playing: every 10 s when it is tight (less than a minute
+                // buffered, or stalled), else once a minute, so the saved report reaches back hours, not 1.5 h.
+                val secondNow = System.currentTimeMillis() / 1000
+                val tight = !player.isPlaying || player.totalBufferedDuration < 60_000
+                if (player.playWhenReady && secondNow % (if (tight) 10 else 60) == 0L) {
                     val active = runCatching { downloadUtil.getAllMediaStoreDownloads().value.values.count { it.status == MediaStoreDownloadManager.DownloadState.Status.DOWNLOADING } }.getOrDefault(0)
                     PlaybackReport.add(
                         "snapshot: ${if (player.isPlaying) "playing" else "not playing"} at ${player.currentPosition / 1000}s/${player.duration.takeIf { it > 0 }?.div(1000) ?: "?"}s, " +
@@ -1014,6 +1017,51 @@ class MusicService :
             audioManager.abandonAudioFocusRequest(request)
         }
         hasAudioFocus = false
+    }
+
+    /**
+     * Stalow: offline, an item only partly in the song cache (the app pre-loads the start of the next songs, about
+     * 2.5 MB, often half a song) played its saved part and then stopped, waiting for a network that a flight never
+     * brings: a report said only half songs played on a plane. Offline, this moves the player to the first item,
+     * from the current one ([includeCurrent]) or the next, that can play to its end: a downloaded file, the
+     * download cache, or a song cache holding all of its bytes. [done] gets whether it moved. Not for stations or
+     * RELAY (no cache).
+     */
+    private fun skipToSavedIfOffline(includeCurrent: Boolean, done: (skipped: Boolean) -> Unit) {
+        if (isNetworkConnected.value || currentQueue is StationQueue || relayModeNow == true) { done(false); return }
+        val timeline = player.currentTimeline
+        if (timeline.isEmpty) { done(false); return }
+        val from = player.currentMediaItemIndex
+        val order = buildList {
+            var i = if (includeCurrent) from else timeline.getNextWindowIndex(from, Player.REPEAT_MODE_OFF, player.shuffleModeEnabled)
+            while (i != C.INDEX_UNSET && size < timeline.windowCount) {
+                add(i to player.getMediaItemAt(i).mediaId)
+                i = timeline.getNextWindowIndex(i, Player.REPEAT_MODE_OFF, player.shuffleModeEnabled)
+            }
+        }
+        scope.launch {
+            val target = withContext(Dispatchers.IO) { order.firstOrNull { (_, id) -> playsToTheEndOffline(id) } }
+            val moved = target != null && player.currentMediaItemIndex == from && target.first != from
+            if (moved) {
+                PlaybackReport.add("offline: skipping what is only partly saved, going on to ${target!!.second}")
+                player.seekTo(target.first, 0)
+                player.prepare()
+                player.play()
+            } else if (target == null && order.isNotEmpty()) {
+                PlaybackReport.add("offline: nothing further in the queue is fully saved")
+            }
+            done(moved)
+        }
+    }
+
+    /** Whether [mediaId] can play to its end without a connection. Off the main thread (database, cache index). */
+    private suspend fun playsToTheEndOffline(mediaId: String): Boolean {
+        if (playbackSourceIsLocal[mediaId] == true) return true
+        if (downloadCache.keys.contains(mediaId)) return true
+        val song = database.song(mediaId).first() ?: return false
+        if (song.song.isDownloaded) return true
+        val length = song.format?.contentLength?.takeIf { it > 0 } ?: return false
+        return playerCache.isCached(mediaId, 0, length)
     }
 
     private fun waitOnNetworkError() {
@@ -1733,6 +1781,9 @@ class MusicService :
         // to where the user left off (local playback only). All the resume policy lives in the tracker.
         episodePositionTracker.onTransition(mediaItem)
 
+        // Offline, the queue moving on by itself skips items that are only partly saved (see skipToSavedIfOffline).
+        if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO) skipToSavedIfOffline(includeCurrent = true) {}
+
         // Station boundary sync (handoff par. 4) - bidirectional (seek forward when behind, wait when
         // ahead, re-tune when nothing queued is on-air), never mid-track.
         (currentQueue as? StationQueue)?.let { resyncStationPlayback(it) }
@@ -2082,7 +2133,13 @@ class MusicService :
                 (error.cause?.cause as PlaybackException).errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED
 
         // Don't treat 403 as network error - it needs URL refresh, not network wait
-        if (!isNetworkConnected.value || isConnectionError) {
+        if (!isNetworkConnected.value) {
+            // Offline at the end of what was saved of this item: go on to the next item that is fully saved,
+            // instead of waiting for a connection that is not coming (a flight); wait only when there is none.
+            skipToSavedIfOffline(includeCurrent = false) { skipped -> if (!skipped) waitOnNetworkError() }
+            return
+        }
+        if (isConnectionError) {
             waitOnNetworkError()
             return
         }

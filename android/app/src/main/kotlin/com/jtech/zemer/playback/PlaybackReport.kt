@@ -16,27 +16,87 @@ import java.util.Locale
 /**
  * Stalow: Settings > Playback report. A short record of what playback did (states, stalls, load errors, buffer,
  * connection speed, downloads, video/audio) that the user can share when the sound cuts out, so the cause is
- * seen instead of guessed. Kept in memory only (the last [MAX_LINES] lines); never sent anywhere by itself.
+ * seen instead of guessed. The last [MAX_LINES] lines, saved on the phone ([attach]) so a report still holds what
+ * happened before the app was closed or stopped in the background; never sent anywhere by itself.
  * Web addresses are removed from every line (stream links carry signatures).
  */
 object PlaybackReport {
-    private const val MAX_LINES = 600
+    private const val MAX_LINES = 1500
     private val lines = ArrayDeque<String>()
+    // Lines carry the date when it is not today, so a report spanning days reads right.
     private val time = SimpleDateFormat("HH:mm:ss.SSS", Locale.US)
+    private val day = SimpleDateFormat("dd MMM", Locale.US)
+    private var lastDay: String? = null
     private val url = Regex("https?://\\S+")
+
+    // The saved copy: appended line by line off the caller's thread, rewritten trimmed when it grows past 2x.
+    private var file: java.io.File? = null
+    private var linesInFile = 0
+    // Every added line's number; the file holds every line up to writtenUpTo (writer thread), so an append
+    // queued for a line a rewrite already wrote is skipped instead of written twice.
+    private var added = 0L
+    private var writtenUpTo = 0L
+    private val writer = java.util.concurrent.Executors.newSingleThreadExecutor { r -> Thread(r, "playback-report").apply { isDaemon = true } }
+
+    /** Loads the saved report and keeps saving to [f]. Call once, at app start. */
+    fun attach(f: java.io.File) {
+        writer.execute {
+            val saved = runCatching { if (f.isFile) f.readLines(Charsets.UTF_8).takeLast(MAX_LINES) else emptyList() }.getOrDefault(emptyList())
+            synchronized(this) {
+                val now = lines.toList()
+                lines.clear(); lines.addAll(saved); lines.addAll(now)
+                while (lines.size > MAX_LINES) lines.removeFirst()
+                file = f
+            }
+            rewrite()
+        }
+        add("--- app started, ${SimpleDateFormat("EEE dd MMM yyyy", Locale.US).format(Date())} ---")
+    }
 
     @Synchronized
     fun add(text: String) {
         val clean = url.replace(text, "<link>").take(400)
-        lines.addLast(time.format(Date()) + "  " + clean)
+        val today = day.format(Date())
+        if (lastDay != null && lastDay != today) lines.addLast("--- $today ---")
+        lastDay = today
+        val line = time.format(Date()) + "  " + clean
+        lines.addLast(line)
         while (lines.size > MAX_LINES) lines.removeFirst()
+        val seq = ++added
+        if (file != null) writer.execute { append(line, seq) }
+    }
+
+    private fun append(line: String, seq: Long) {
+        if (seq <= writtenUpTo) return
+        val f = synchronized(this) { file } ?: return
+        runCatching { f.appendText(line + "\n", Charsets.UTF_8) }
+        writtenUpTo = seq
+        if (++linesInFile > 2 * MAX_LINES) rewrite()
+    }
+
+    /** The file := the lines in memory (the writer thread only). */
+    private fun rewrite() {
+        val (f, snapshot, upTo) = synchronized(this) { Triple(file, lines.toList(), added) }
+        if (f == null) return
+        runCatching {
+            val tmp = java.io.File(f.path + ".tmp")
+            tmp.writeText(snapshot.joinToString("\n", postfix = if (snapshot.isEmpty()) "" else "\n"), Charsets.UTF_8)
+            if (!tmp.renameTo(f)) { f.delete(); tmp.renameTo(f) }
+        }
+        linesInFile = snapshot.size
+        writtenUpTo = upTo
     }
 
     @Synchronized
     fun text(header: String): String = header + "\n\n" + lines.joinToString("\n")
 
     @Synchronized
-    fun clear() = lines.clear()
+    fun clear() {
+        lines.clear()
+        writer.execute { rewrite() }
+    }
+
+    const val REPORT_FILE = "stalow_playback_report.txt"
 
     const val CRASH_FILE = "stalow_last_crash.txt"
 
