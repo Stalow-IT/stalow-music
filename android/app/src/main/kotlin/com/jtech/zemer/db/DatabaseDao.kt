@@ -1286,6 +1286,11 @@ interface DatabaseDao {
     @Query("SELECT lastPositionMs FROM song WHERE id = :songId")
     suspend fun episodePosition(songId: String): Long?
 
+    /** Google Drive was removed (1.25): its `drive:` items go from the library; playlists and history follow by
+     *  their foreign keys (ON DELETE CASCADE). */
+    @Query("DELETE FROM song WHERE id LIKE 'drive:%'")
+    fun deleteDriveSongs(): Int
+
     /** Every item with a saved resume position (episodes and long items) -> that position (ms). Lets the player
      *  start such an item at its place at once, without a database read on the track change. */
     @Query("SELECT id, lastPositionMs FROM song WHERE lastPositionMs > 0")

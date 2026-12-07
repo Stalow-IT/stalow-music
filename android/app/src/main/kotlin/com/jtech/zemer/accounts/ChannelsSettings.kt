@@ -138,7 +138,6 @@ fun ChannelsSettings(
     var showAdd by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf<CatalogRow?>(null) }
     var pictureFor by remember { mutableStateOf<CatalogRow?>(null) }
-    var albumsFor by remember { mutableStateOf<CatalogRow?>(null) }
 
     fun save(row: CatalogRow, category: String = row.category, removed: Boolean = row.removed, toastRes: Int = R.string.stalow_channels_saved) {
         if (busy) return
@@ -212,9 +211,6 @@ fun ChannelsSettings(
                         TextButton(onClick = { save(r, removed = false) }, enabled = !busy) { Text(stringResource(R.string.stalow_channels_restore)) }
                     } else {
                         CategoryDropdown(r.category, enabled = !busy) { c -> save(r, category = c) }
-                        if (r.category == CatalogOverrides.MUSIC) IconButton(onClick = { albumsFor = r }, enabled = !busy) {
-                            Icon(painterResource(R.drawable.library_music), contentDescription = stringResource(R.string.stalow_albums))
-                        }
                         IconButton(onClick = { pictureFor = r }, enabled = !busy) {
                             Icon(painterResource(R.drawable.insert_photo), contentDescription = stringResource(R.string.stalow_picture))
                         }
@@ -240,7 +236,6 @@ fun ChannelsSettings(
         )
     }
 
-    albumsFor?.let { r -> AlbumsDialog(r) { albumsFor = null } }
 
     pictureFor?.let { r ->
         PictureDialog(r, onDismiss = { pictureFor = null }) { url ->
@@ -435,203 +430,4 @@ private fun PictureDialog(row: CatalogRow, onDismiss: () -> Unit, onPick: (Strin
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(android.R.string.cancel)) } },
     )
-}
-
-/**
- * An artist's albums and singles on YouTube Music, and the albums attached from Google Drive to fill the gaps:
- * paste a shared Drive folder of the missing album, give its name and year, and it shows on the artist page.
- */
-@Composable
-private fun AlbumsDialog(row: CatalogRow, onDismiss: () -> Unit) {
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    var albums by remember { mutableStateOf<List<DriveLibrary.Album>?>(null) }
-    var drive by remember { mutableStateOf<List<DriveLibrary.Item>>(emptyList()) }
-    var busy by remember { mutableStateOf(false) }
-    var adding by remember { mutableStateOf(false) }
-    var link by remember { mutableStateOf("") }
-    var name by remember { mutableStateOf("") }
-    var year by remember { mutableStateOf("") }
-    var comparing by remember { mutableStateOf(false) }
-
-    fun run(block: suspend () -> Unit) {
-        if (busy) return
-        busy = true
-        scope.launch {
-            try {
-                block()
-                val (a, d) = DriveLibrary.artistAlbums(row.id)
-                albums = a; drive = d
-            } catch (e: Exception) {
-                context.toast(context.getString(R.string.stalow_failed, e.message ?: e.javaClass.simpleName), long = true)
-            }
-            busy = false
-        }
-    }
-    LaunchedEffect(Unit) { run {} }
-
-    if (comparing) CompareDialog(row) { changed ->
-        comparing = false
-        if (changed) run {}
-    }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(stringResource(R.string.stalow_albums_of, row.name), maxLines = 2, overflow = TextOverflow.Ellipsis) },
-        text = {
-            LazyColumn(Modifier.heightIn(max = 520.dp)) {
-                if (busy) item { LinearProgressIndicator(Modifier.fillMaxWidth().padding(bottom = 8.dp)) }
-                item {
-                    Text(stringResource(R.string.stalow_albums_drive), style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
-                }
-                items(drive, key = { "d" + it.id }) { d ->
-                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp).alpha(if (d.removed) 0.5f else 1f)) {
-                        Icon(painterResource(R.drawable.library_music), null, tint = MaterialTheme.colorScheme.primary)
-                        Spacer(Modifier.width(10.dp))
-                        Column(Modifier.weight(1f)) {
-                            Text(d.title, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                            Text(
-                                listOfNotNull(d.year?.toString(), stringResource(R.string.stalow_drive_files, d.files.size)).joinToString(" · "),
-                                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                        if (d.removed) TextButton(onClick = { run { DriveLibrary.set(d.id, removed = false) } }, enabled = !busy) { Text(stringResource(R.string.stalow_channels_restore)) }
-                        else IconButton(onClick = { run { DriveLibrary.set(d.id, removed = true) } }, enabled = !busy) {
-                            Icon(painterResource(R.drawable.delete), stringResource(R.string.delete), tint = MaterialTheme.colorScheme.error)
-                        }
-                    }
-                }
-                item {
-                    if (!adding) {
-                        TextButton(onClick = { adding = true }) {
-                            Icon(painterResource(R.drawable.add), null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp))
-                            Text(stringResource(R.string.stalow_albums_add))
-                        }
-                    } else {
-                        Column(Modifier.padding(vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text(stringResource(R.string.stalow_drive_add_explain), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            OutlinedTextField(link, { link = it }, singleLine = true, label = { Text(stringResource(R.string.stalow_drive_link)) }, modifier = Modifier.fillMaxWidth())
-                            OutlinedTextField(name, { name = it }, singleLine = true, label = { Text(stringResource(R.string.stalow_albums_name)) }, modifier = Modifier.fillMaxWidth())
-                            OutlinedTextField(year, { year = it.filter(Char::isDigit).take(4) }, singleLine = true, label = { Text(stringResource(R.string.stalow_albums_year)) }, modifier = Modifier.fillMaxWidth())
-                            Button(
-                                onClick = {
-                                    run {
-                                        DriveLibrary.add(link, CatalogOverrides.MUSIC, name, row.id, year.toIntOrNull())
-                                        link = ""; name = ""; year = ""; adding = false
-                                        context.toast(R.string.stalow_channels_added)
-                                    }
-                                },
-                                enabled = !busy && link.isNotBlank(),
-                            ) { Text(stringResource(R.string.stalow_add)) }
-                        }
-                    }
-                }
-                item {
-                    // Compare: which Drive albums YouTube Music now has (their Drive copy can then go)
-                    if (drive.any { !it.removed }) OutlinedButton(onClick = { comparing = true }, enabled = !busy, modifier = Modifier.padding(top = 6.dp)) {
-                        Icon(painterResource(R.drawable.sync), null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp))
-                        Text(stringResource(R.string.stalow_compare))
-                    }
-                }
-                item {
-                    Text(
-                        stringResource(R.string.stalow_albums_youtube, albums?.size ?: 0),
-                        style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(top = 10.dp),
-                    )
-                }
-                items(albums.orEmpty(), key = { "y" + it.browseId }) { a ->
-                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
-                        AsyncImage(
-                            model = a.thumbnail.ifBlank { null }, contentDescription = null, contentScale = ContentScale.Crop,
-                            placeholder = painterResource(R.drawable.album), error = painterResource(R.drawable.album),
-                            modifier = Modifier.size(44.dp).clip(RoundedCornerShape(8.dp)),
-                        )
-                        Spacer(Modifier.width(10.dp))
-                        Column(Modifier.weight(1f)) {
-                            Text(a.title, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                            Text(
-                                listOfNotNull(a.year?.toString(), stringResource(if (a.kind == "single") R.string.stalow_single else R.string.stalow_album)).joinToString(" · "),
-                                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                    }
-                }
-            }
-        },
-        confirmButton = { TextButton(onClick = onDismiss) { Text(stringResource(android.R.string.ok)) } },
-    )
-}
-
-/** Compare: each Drive album of the artist against YouTube Music; one that is there now can be deleted from Drive. */
-@Composable
-private fun CompareDialog(row: CatalogRow, onDone: (changed: Boolean) -> Unit) {
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    var results by remember { mutableStateOf<List<DriveLibrary.Compared>?>(null) }
-    var busy by remember { mutableStateOf(true) }
-    var changed by remember { mutableStateOf(false) }
-    var confirm by remember { mutableStateOf<DriveLibrary.Compared?>(null) }
-    fun load() {
-        busy = true
-        scope.launch {
-            results = try { DriveLibrary.compare(row.id) } catch (e: Exception) {
-                context.toast(context.getString(R.string.stalow_failed, e.message ?: e.javaClass.simpleName), long = true); results ?: emptyList()
-            }
-            busy = false
-        }
-    }
-    LaunchedEffect(Unit) { load() }
-
-    AlertDialog(
-        onDismissRequest = { onDone(changed) },
-        title = { Text(stringResource(R.string.stalow_compare)) },
-        text = {
-            LazyColumn(Modifier.heightIn(max = 480.dp)) {
-                if (busy) item { LinearProgressIndicator(Modifier.fillMaxWidth().padding(bottom = 8.dp)) }
-                if (results?.isEmpty() == true) item { Text(stringResource(R.string.stalow_compare_none)) }
-                items(results.orEmpty(), key = { it.item.id }) { r ->
-                    Column(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
-                        Text(r.item.title, style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                        val m = r.match
-                        if (m == null) {
-                            Text(stringResource(R.string.stalow_compare_not_yet), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        } else {
-                            Text(
-                                stringResource(R.string.stalow_compare_found, listOfNotNull(m.title, m.year?.toString()).joinToString(" · ")),
-                                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary,
-                            )
-                            TextButton(onClick = { confirm = r }, enabled = !busy) {
-                                Text(stringResource(R.string.stalow_compare_delete), color = MaterialTheme.colorScheme.error)
-                            }
-                        }
-                    }
-                }
-            }
-        },
-        confirmButton = { TextButton(onClick = { onDone(changed) }) { Text(stringResource(android.R.string.ok)) } },
-    )
-
-    confirm?.let { r ->
-        AlertDialog(
-            onDismissRequest = { confirm = null },
-            text = { Text(stringResource(R.string.stalow_compare_delete_q, r.item.title)) },
-            confirmButton = {
-                TextButton(onClick = {
-                    confirm = null
-                    busy = true
-                    scope.launch {
-                        try {
-                            DriveLibrary.remove(r.item.id, deleteCopy = true)
-                            changed = true
-                            context.toast(R.string.stalow_channels_removed)
-                        } catch (e: Exception) {
-                            context.toast(context.getString(R.string.stalow_failed, e.message ?: e.javaClass.simpleName), long = true)
-                        }
-                        load()
-                    }
-                }) { Text(stringResource(R.string.delete), color = MaterialTheme.colorScheme.error) }
-            },
-            dismissButton = { TextButton(onClick = { confirm = null }) { Text(stringResource(android.R.string.cancel)) } },
-        )
-    }
 }

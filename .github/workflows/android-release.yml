@@ -75,7 +75,7 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
 
       - name: Unit tests (playback errors, slow connections)
-        run: ./gradlew --no-daemon :app:testDebugUnitTest --tests '*PlaybackErrorsTest' --tests '*ExpiredUrlRefreshTest' --tests '*CrawlRebufferPolicyTest'
+        run: ./gradlew --no-daemon :app:testDebugUnitTest --tests '*PlaybackErrorsTest' --tests '*ExpiredUrlRefreshTest' --tests '*CrawlRebufferPolicyTest' --tests '*LegacyDriveTest'
 
       - name: Build the release APK
         run: ./gradlew --no-daemon :app:assembleRelease

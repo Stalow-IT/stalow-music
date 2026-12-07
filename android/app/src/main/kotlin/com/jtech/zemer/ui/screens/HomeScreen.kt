@@ -182,9 +182,6 @@ fun HomeScreen(
     val featuredPlaylists = homeUiState.featuredPlaylists
     val forgottenFavorites = homeUiState.forgottenFavorites
     val keepListening = homeUiState.keepListening
-    val driveItems by com.jtech.zemer.accounts.DriveLibrary.items.collectAsState()
-    val sourceFilter = com.jtech.zemer.accounts.rememberSourceFilter()
-    LaunchedEffect(Unit) { com.jtech.zemer.accounts.DriveLibrary.refresh() }
     val mostPlayed by remember {
         database.mostPlayedSongs(
             fromTimeStamp = java.time.LocalDateTime.now().minusDays(30).toInstant(java.time.ZoneOffset.UTC).toEpochMilli(),
@@ -317,10 +314,6 @@ fun HomeScreen(
     val uniqueForgottenFavorites = remember(forgottenFavorites) { forgottenFavorites.distinctBy { it.id } }
     // Cap the Home row; the full list lives behind "See all" (latest_releases screen).
     val latestReleasesCapped = remember(latestReleases) { latestReleases.take(12) }
-    val homeNew: List<Any> = remember(latestReleasesCapped, driveItems, sourceFilter) {
-        (if (sourceFilter.showsDrive) driveItems.asReversed().take(6) else emptyList<Any>()) +
-            (if (sourceFilter.showsYouTube) latestReleasesCapped else emptyList())
-    }
     val uniqueFeaturedArtists = remember(featuredArtists) { featuredArtists.distinctBy { it.id } }
     val uniqueFeaturedAlbums = remember(featuredAlbums) { featuredAlbums.distinctBy { it.id } }
     val uniqueFeaturedVideos = remember(featuredVideos) { featuredVideos.distinctBy { it.id } }
@@ -735,9 +728,7 @@ fun HomeScreen(
                 }
 
                 // Stalow: New releases, near the top: a few, the arrow opens the full list.
-                // Google Drive folders the admins added are mixed in first, newest added first (the source
-                // chips on the other screens decide whether they show here too).
-                homeNew.takeIf { it.isNotEmpty() }?.let { releases ->
+                latestReleasesCapped.takeIf { it.isNotEmpty() }?.let { releases ->
                     item(key = "latest_releases_title", contentType = "header") {
                         NavigationTitle(
                             title = stringResource(R.string.latest_releases),
@@ -766,13 +757,8 @@ fun HomeScreen(
                                 .height(180.dp)
                                 .animateItem(),
                         ) { index ->
-                            val entry = releases[index]
-                            if (entry is com.jtech.zemer.accounts.DriveLibrary.Item) {
-                                com.jtech.zemer.accounts.DriveHeroTile(entry, Modifier.maskClip(MaterialTheme.shapes.extraLarge)) { navController.navigate("drive/${entry.id}") }
-                                return@HorizontalMultiBrowseCarousel
-                            }
                             LatestReleaseCarouselItem(
-                                release = entry as com.jtech.zemer.latestreleases.LatestRelease,
+                                release = releases[index],
                                 navController = navController,
                                 playerConnection = playerConnection,
                                 mediaMetadata = mediaMetadata,

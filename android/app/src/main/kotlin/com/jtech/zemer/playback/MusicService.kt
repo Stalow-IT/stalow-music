@@ -786,6 +786,13 @@ class MusicService :
                 }
         }
 
+        // Google Drive was removed (1.25): its old items leave the library quietly.
+        scope.launch(Dispatchers.IO) {
+            runCatching { database.query { deleteDriveSongs() } }.onFailure { Timber.w(it, "Removing old Drive items failed") }
+        }
+
+        // Set when the restored queue lost old Google Drive items: the saved player state's index no longer fits.
+        var queueLostDriveItems = false
         if (dataStore.get(PersistentQueueKey, true)) {
             // AtomicFile.openRead pairs with the atomic writer: it recovers the previous good file
             // if a write was interrupted. A restore FAILURE is reported (silent queue loss was
@@ -795,7 +802,11 @@ class MusicService :
                 ObjectInputStream(AtomicFile(filesDir.resolve(PERSISTENT_QUEUE_FILE)).openRead()).use { ois ->
                     ois.readObject() as PersistQueue
                 }
-            }.onSuccess { queue ->
+            }.mapCatching { saved ->
+                LegacyDrive.withoutDriveItems(saved).also { queueLostDriveItems = it !== saved }
+            }.onSuccess { cleaned ->
+                // Only old Google Drive items in it: nothing left to restore.
+                val queue = cleaned ?: return@onSuccess
                 // Convert back to proper queue type
                 val restoredQueue = queue.toQueue()
                 // The restore is asynchronous: a resume-shortcut command that arrives before it lands
@@ -816,6 +827,7 @@ class MusicService :
                     ois.readObject() as PersistPlayerState
                 }
             }.onSuccess { playerState ->
+                if (queueLostDriveItems) return@onSuccess
                 // Restore player settings after queue is loaded
                 scope.launch {
                     delay(1000) // Wait for queue to be loaded
@@ -1161,12 +1173,6 @@ class MusicService :
         mediaId: String,
         playbackData: YTPlayerUtils.PlaybackData? = null
     ) {
-        // A Drive file has no YouTube details or related songs: just keep it in the library (history).
-        if (com.jtech.zemer.accounts.DriveMedia.isDrive(mediaId)) {
-            val meta = withContext(Dispatchers.Main) { player.findNextMediaItemById(mediaId)?.metadata } ?: return
-            if (database.song(mediaId).first() == null) database.query { insert(meta) }
-            return
-        }
         val song = database.song(mediaId).first()
         val mediaMetadata = withContext(Dispatchers.Main) {
             player.findNextMediaItemById(mediaId)?.metadata
@@ -2158,8 +2164,8 @@ class MusicService :
      * late (a playback report: 403 every 5 s for over an hour on a long podcast, then playback stopped). Dropping the
      * cached link here makes the loader's next retry resolve a fresh one through the normal resolver, while the sound
      * keeps playing from the buffer. From the second refresh on, the same escalation as [handleExpiredUrlError]
-     * (skip WEB_REMIX, re-check the cipher config). RELAY (deterministic links), SABR (own registry) and Google Drive
-     * (no cached link) are left alone; [ExpiredUrlRefresh] caps the attempts so a link that cannot be fixed still
+     * (skip WEB_REMIX, re-check the cipher config). RELAY (deterministic links) and SABR (own registry) are left
+     * alone; [ExpiredUrlRefresh] caps the attempts so a link that cannot be fixed still
      * reaches the normal player-error path.
      */
     private val expiredUrlRefresh = ExpiredUrlRefresh()
@@ -2174,7 +2180,6 @@ class MusicService :
             if (wasCanceled || !PlaybackErrors.isExpiredStreamUrl(error)) return
             if (relayModeNow == true || sabrModeNow == true) return
             val key = loadEventInfo.dataSpec.key ?: return
-            if (com.jtech.zemer.accounts.DriveMedia.isDrive(key)) return
             val attempt = expiredUrlRefresh.shouldRefresh(key, android.os.SystemClock.elapsedRealtime()) ?: return
             PlaybackReport.add("stream link for $key expired (HTTP ${PlaybackErrors.httpStatus(error)}): fetching a fresh one while playing from the buffer (try $attempt)")
             DownloadUtil.invalidateUrl(key)
@@ -2378,12 +2383,6 @@ class MusicService :
     private fun createDataSourceFactory(): DataSource.Factory {
         return ResolvingDataSource.Factory(createCacheDataSource()) { dataSpec ->
             val mediaId = dataSpec.key ?: error("No media id")
-
-            // Stalow: a Google Drive file (Settings > Google Drive) streams straight from Drive's download
-            // address — none of the YouTube stream machinery applies.
-            if (com.jtech.zemer.accounts.DriveMedia.isDrive(mediaId)) {
-                return@Factory dataSpec.withUri(com.jtech.zemer.accounts.DriveMedia.streamUrl(mediaId).toUri())
-            }
 
             // Video-mode rendition: a `video:<id>` key resolves its video stream via the same
             // YTPlayerUtils path as audio (preferVideo=true), bypassing all the audio-only machinery —
@@ -2971,7 +2970,6 @@ class MusicService :
                 (dataStore.get(PlaybackModeKey, PlaybackMode.DIRECT.name) == PlaybackMode.RELAY.name).also { relayModeNow = it }
             }
             val factory = when {
-                com.jtech.zemer.accounts.DriveMedia.isDrive(key) -> dataSourceFactory
                 relay -> relayDataSourceFactory
                 VideoRendition.isVideoKey(key) || VideoRendition.isMergeAudioKey(key) -> dataSourceFactory
                 sabrModeNow ?: run { dataStore.get(StreamSabrKey, false).also { sabrModeNow = it } } -> sabrDataSourceFactory

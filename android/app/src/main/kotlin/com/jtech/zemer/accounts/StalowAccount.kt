@@ -62,7 +62,8 @@ object StalowAccount {
             id = prefs.getString("id", "") ?: "",
         )
         CatalogOverrides.load(File(context.filesDir, "stalow_catalog.json"))
-        DriveLibrary.load(File(context.filesDir, "stalow_drive.json"))
+        // Google Drive was removed (1.25): its saved list is deleted.
+        File(context.filesDir, "stalow_drive.json").delete()
     }
 
     private fun newKey(): String {
