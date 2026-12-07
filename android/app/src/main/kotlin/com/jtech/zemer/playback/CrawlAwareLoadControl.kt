@@ -1,6 +1,5 @@
 package com.jtech.zemer.playback
 
-import androidx.media3.exoplayer.LoadControl
 
 /**
  * Stalow: when the sound keeps running dry (the connection brings less than real time), wait for a longer stretch
@@ -36,15 +35,6 @@ class CrawlRebufferPolicy(
     }
 }
 
-/** [delegate] with [CrawlRebufferPolicy] applied to its start decision. Called only on the playback thread. */
-class CrawlAwareLoadControl(private val delegate: LoadControl) : LoadControl by delegate {
-    private val policy = CrawlRebufferPolicy()
-
-    override fun shouldStartPlayback(parameters: LoadControl.Parameters): Boolean =
-        policy.shouldStart(
-            rebuffering = parameters.rebuffering,
-            bufferedUs = parameters.bufferedDurationUs,
-            defaultSays = delegate.shouldStartPlayback(parameters),
-            nowMs = android.os.SystemClock.elapsedRealtime(),
-        )
-}
+// Not wired into the player yet. A `LoadControl by delegate` wrapper crashed 1.23 on every launch: Kotlin does not
+// forward media3's Java default methods, whose bodies throw "not implemented" (getBackBufferDurationUs, from
+// ExoPlayer's constructor). A wrapper must override every LoadControl method explicitly before it is used.

@@ -564,8 +564,7 @@ class MusicService :
                     // so a weak or dropping connection does not stop playback. The bytes go through the
                     // song cache, which removes the oldest songs automatically (Settings > Storage).
                     // Start-up stays fast: playback still begins after ~750 ms of audio.
-                    // Stalow: CrawlAwareLoadControl waits for a longer stretch when the sound keeps running dry.
-                    CrawlAwareLoadControl(DefaultLoadControl
+                    DefaultLoadControl
                         .Builder()
                         .setBufferDurationsMs(
                             PlaybackBuffering.MIN_BUFFER_MS,
@@ -575,7 +574,7 @@ class MusicService :
                         )
                         .setTargetBufferBytes(PlaybackBuffering.TARGET_BUFFER_BYTES)
                         .setPrioritizeTimeOverSizeThresholds(false)
-                        .build()),
+                        .build(),
                 )
                 .setHandleAudioBecomingNoisy(true)
                 .setWakeMode(C.WAKE_MODE_NETWORK)
