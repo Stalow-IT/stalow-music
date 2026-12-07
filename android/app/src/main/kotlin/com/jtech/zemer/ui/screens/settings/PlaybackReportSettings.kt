@@ -67,12 +67,23 @@ fun PlaybackReportSettings(
                     icon = { Icon(painterResource(R.drawable.share), null) },
                     onClick = {
                         val header = "Stalow Music ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}) on Android ${Build.VERSION.RELEASE}, ${Build.MANUFACTURER} ${Build.MODEL}"
+                        val crash = java.io.File(context.filesDir, PlaybackReport.CRASH_FILE)
+                        val crashText = if (crash.exists()) runCatching { crash.readText() }.getOrDefault("") else ""
+                        // Full report also goes as a file, oldest first, so nothing is lost to a length limit.
+                        val attached = runCatching {
+                            val f = java.io.File(context.cacheDir, "stalow-playback-report.txt")
+                            f.writeText(PlaybackReport.text(header) + (if (crashText.isNotBlank()) "\n\n===== Last crash =====\n$crashText" else ""))
+                            androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.FileProvider", f)
+                        }.getOrNull()
                         val send = Intent(Intent.ACTION_SEND).apply {
                             type = "text/plain"
                             putExtra(Intent.EXTRA_SUBJECT, "Stalow Music playback report")
-                            val crash = java.io.File(context.filesDir, PlaybackReport.CRASH_FILE)
-                            val crashText = if (crash.exists()) "\n\n===== Last crash =====\n" + runCatching { crash.readText() }.getOrDefault("") else ""
-                            putExtra(Intent.EXTRA_TEXT, PlaybackReport.text(header) + crashText)
+                            putExtra(Intent.EXTRA_TEXT, PlaybackReport.textNewestFirst(header, crashText))
+                            if (attached != null) {
+                                putExtra(Intent.EXTRA_STREAM, attached)
+                                clipData = android.content.ClipData.newRawUri(null, attached)
+                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            }
                         }
                         context.startActivity(Intent.createChooser(send, null))
                     },

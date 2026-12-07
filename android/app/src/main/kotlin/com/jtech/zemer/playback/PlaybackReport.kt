@@ -90,6 +90,18 @@ object PlaybackReport {
     @Synchronized
     fun text(header: String): String = header + "\n\n" + lines.joinToString("\n")
 
+    /**
+     * The report for sharing as text: newest lines first, so when a chat or paste cuts a long report short
+     * it is the oldest part that goes, never the last minutes before the user shared it.
+     */
+    @Synchronized
+    fun textNewestFirst(header: String, crash: String): String = buildString {
+        append(header).append("\n(newest first)\n")
+        if (crash.isNotBlank()) append("\n===== Last crash =====\n").append(crash.trim()).append("\n===== end of crash =====\n")
+        append('\n')
+        for (i in lines.indices.reversed()) append(lines[i]).append('\n')
+    }
+
     @Synchronized
     fun clear() {
         lines.clear()
