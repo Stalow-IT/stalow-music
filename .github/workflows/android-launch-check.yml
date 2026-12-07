@@ -1,0 +1,67 @@
+# Starts the latest built release APK (the android-release-build branch) on an Android 12 emulator and records
+# whether it survives launch. The logcat (crash included) is pushed to the android-launch-check branch.
+name: Android launch check
+
+on:
+  workflow_dispatch:
+  workflow_run:
+    workflows: ["Android release"]
+    types: [completed]
+  push:
+    branches: ["ccr-*"]
+    paths: [".github/workflows/android-launch-check.yml"]
+
+permissions:
+  contents: write
+
+jobs:
+  launch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: android-release-build
+
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Write the launch script
+        run: |
+          cat > /tmp/launch.sh <<'SH'
+          set -x
+          adb install -r -g stalow-music.apk > /tmp/install.txt 2>&1; cat /tmp/install.txt
+          adb logcat -c
+          adb shell monkey -p com.stalow.music -c android.intent.category.LAUNCHER 1
+          sleep 25
+          adb shell pidof com.stalow.music > /tmp/pid.txt || true
+          adb logcat -d -v time > /tmp/logcat.txt
+          adb logcat -d -b crash -v time > /tmp/crash.txt
+          true
+          SH
+
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 31
+          target: google_apis
+          arch: x86_64
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot
+          script: bash /tmp/launch.sh
+
+      - name: Push the result to the android-launch-check branch
+        if: always()
+        run: |
+          mkdir -p /tmp/out && cd /tmp/out
+          cp /tmp/install.txt /tmp/pid.txt /tmp/logcat.txt /tmp/crash.txt . 2>/dev/null || true
+          grep -n -A60 "FATAL EXCEPTION" logcat.txt > fatal.txt 2>/dev/null || true
+          echo "built from: $(git -C "$GITHUB_WORKSPACE" log -1 --format=%s)" > summary.txt
+          echo "still running after 25 s (pid): $(cat pid.txt 2>/dev/null)" >> summary.txt
+          git init -q && git checkout -q -b android-launch-check
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A && git commit -q -m "Launch check, run ${{ github.run_number }}"
+          git push -q -f "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" android-launch-check
