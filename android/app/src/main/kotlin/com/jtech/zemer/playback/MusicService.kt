@@ -2181,10 +2181,20 @@ class MusicService :
             if (relayModeNow == true || sabrModeNow == true) return
             val key = loadEventInfo.dataSpec.key ?: return
             val attempt = expiredUrlRefresh.shouldRefresh(key, android.os.SystemClock.elapsedRealtime()) ?: return
-            PlaybackReport.add("stream link for $key expired (HTTP ${PlaybackErrors.httpStatus(error)}): fetching a fresh one while playing from the buffer (try $attempt)")
-            DownloadUtil.invalidateUrl(key)
             // Escalate for a plain audio key only: video renditions resolve their own way (VideoModeController).
-            if (attempt >= 2 && VideoRendition.baseVideoId(key) == key) {
+            val escalate = attempt >= 2 && VideoRendition.baseVideoId(key) == key
+            val client = streamClientById[key]
+            PlaybackReport.add(
+                "stream link for $key refused (HTTP ${PlaybackErrors.httpStatus(error)}): " +
+                    (if (escalate) "a fresh one from ${client ?: "the same source"} was refused too, trying another source" else "fetching a fresh one") +
+                    " (try $attempt)",
+            )
+            DownloadUtil.invalidateUrl(key)
+            if (escalate) {
+                // A report showed a fresh WEB_REMIX link refused again after the first 500 KB: the source itself is
+                // refused for this video (WEB_REMIX passes the HEAD check, so marking it failed alone picked it
+                // again). Skip that source for this video, as the slow-stream recovery does.
+                if (client != null) YTPlayerUtils.markSlowClient(key, client)
                 YTPlayerUtils.markWebRemixFailed(key)
                 scope.launch {
                     if (CipherDeobfuscator.onStreamRejected()) YTPlayerUtils.clearWebRemixFailures()
