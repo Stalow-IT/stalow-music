@@ -99,7 +99,7 @@ object PlaybackReport {
         append(header).append("\n(newest first)\n")
         if (crash.isNotBlank()) append("\n===== Last crash =====\n").append(crash.trim()).append("\n===== end of crash =====\n")
         append('\n')
-        for (i in lines.indices.reversed()) append(lines[i]).append('\n')
+        lines.descendingIterator().forEach { append(it).append('\n') }
     }
 
     @Synchronized
