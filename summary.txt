@@ -1,0 +1,3 @@
+built from: Android release build from 7e093e47d755eba310c3e12bf33367103e09b1ac (run 15)
+installed: yes
+crashed: no
