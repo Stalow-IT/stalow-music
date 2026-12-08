@@ -62,6 +62,26 @@ object YTPlayerUtils {
         slowClients.getOrPut(videoId) { java.util.concurrent.ConcurrentHashMap.newKeySet() }.add(clientName)
     }
 
+    // Stalow: when YouTube holds back an item's audio file (first 512 KB fast, then ~8 kbit/s from every source,
+    // seen on long podcasts) the next resolution picks another audio format, and after that the sound from the
+    // combined (progressive) video file, which a report showed loading fast for the same item at the same moment.
+    private val slowAudioItags = java.util.concurrent.ConcurrentHashMap<String, MutableSet<Int>>()
+    private val audioFromProgressive = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+
+    /** Skip [itag] for [videoId]'s audio from now on, and give every source another chance with the new format. */
+    fun markSlowAudioItag(videoId: String, itag: Int) {
+        slowAudioItags.getOrPut(videoId) { java.util.concurrent.ConcurrentHashMap.newKeySet() }.add(itag)
+        slowClients.remove(videoId)
+    }
+
+    /** Take [videoId]'s sound from the combined video file from now on (more data, but not held back). */
+    fun useProgressiveAudio(videoId: String) {
+        audioFromProgressive.add(videoId)
+        slowClients.remove(videoId)
+    }
+
+    fun usesProgressiveAudio(videoId: String): Boolean = videoId in audioFromProgressive
+
     /**
      * Cleared when the cipher recovers (player config refreshed after a stream rejection): the
      * prior WEB_REMIX failures were caused by the stale cipher, so let resolution try WEB_REMIX
@@ -342,6 +362,8 @@ object YTPlayerUtils {
                         downloadOpusOk,
                         videoItag,
                         videoQualityTarget,
+                        excludeAudioItags = if (preferVideo || forDownload) emptySet() else slowAudioItags[videoId].orEmpty(),
+                        audioFromProgressive = !preferVideo && !forDownload && videoId in audioFromProgressive,
                     )
 
                 if (format == null) {
@@ -614,7 +636,16 @@ object YTPlayerUtils {
         downloadOpusOk: Boolean = false,
         videoItag: Int? = null,
         videoQualityTarget: String? = null,
+        excludeAudioItags: Set<Int> = emptySet(),
+        audioFromProgressive: Boolean = false,
     ): PlayerResponse.StreamingData.Format? {
+        if (audioFromProgressive) {
+            // The smallest combined mp4 (usually 360p, itag 18): its sound plays like any audio file.
+            val progressive = playerResponse.streamingData?.formats.orEmpty()
+                .filter { it.mimeType.startsWith("video") && (it.audioQuality != null || it.audioChannels != null) }
+            val pick = (progressive.filter { it.mimeType.contains("mp4") }.ifEmpty { progressive }).minByOrNull { it.bitrate }
+            if (pick != null) return pick
+        }
         if (preferVideo) {
             // Explicit quality selections (the beyond-720p switcher / quality-aware downloads) pick
             // from the FULL ladder (progressive + adaptive video-only). The user's explicit choice is
@@ -670,6 +701,7 @@ object YTPlayerUtils {
         val allowWebm = !forDownload || downloadOpusOk
         val audioFormats = playerResponse.streamingData?.adaptiveFormats
             ?.filter { it.isAudio && it.isOriginal }
+            ?.let { formats -> formats.filter { it.itag !in excludeAudioItags }.ifEmpty { formats } }
             ?.let { formats ->
                 if (allowWebm) formats
                 else formats.filter { !it.mimeType.startsWith("audio/webm") }.ifEmpty { formats }

@@ -786,6 +786,8 @@ class MusicService :
                 }
         }
 
+        // Before the first stream is resolved: items whose sound comes from their video file (see recoverSlowStream).
+        loadProgressiveAudio()
         // Google Drive was removed (1.25): its old items leave the library quietly.
         scope.launch(Dispatchers.IO) {
             runCatching { database.query { deleteDriveSongs() } }.onFailure { Timber.w(it, "Removing old Drive items failed") }
@@ -2176,6 +2178,9 @@ class MusicService :
 
     // Stalow: which client served each item's audio stream (for the slow-stream recovery below).
     private val streamClientById = java.util.concurrent.ConcurrentHashMap<String, String>()
+    private val streamItagById = java.util.concurrent.ConcurrentHashMap<String, Int>()
+    // When a load last brought 256 KB+ in under 4 s: proof the connection itself is fast (see recoverSlowStream).
+    @Volatile private var lastFastLoadAt = 0L
     // mediaId -> (tries used, when the first of them was made). The tries come back after SLOW_TRIES_RESET_MS:
     // they used to be spent for the whole session, so a long item that crawled again later never switched.
     private val slowRecoveries = java.util.concurrent.ConcurrentHashMap<String, Pair<Int, Long>>()
@@ -2190,6 +2195,15 @@ class MusicService :
     private val slowStreamGuard = object : androidx.media3.exoplayer.analytics.AnalyticsListener {
         private val timeouts = ArrayDeque<Long>()
         private var forId: String? = null
+        override fun onLoadCompleted(
+            eventTime: androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime,
+            loadEventInfo: androidx.media3.exoplayer.source.LoadEventInfo,
+            mediaLoadData: androidx.media3.exoplayer.source.MediaLoadData,
+        ) {
+            if (loadEventInfo.bytesLoaded >= 256 * 1024 && loadEventInfo.loadDurationMs in 1..4_000) {
+                lastFastLoadAt = android.os.SystemClock.elapsedRealtime()
+            }
+        }
         override fun onLoadError(
             eventTime: androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime,
             loadEventInfo: androidx.media3.exoplayer.source.LoadEventInfo,
@@ -2265,14 +2279,38 @@ class MusicService :
         val (tries, _) = slowRecoveries.compute(mediaId) { _, prior ->
             if (prior == null || now - prior.second > SLOW_TRIES_RESET_MS) 1 to now else (prior.first + 1) to prior.second
         }!!
+        // A report (long podcast): the first 512 KB of every fresh link came at once, then ~8 kbit/s from all four
+        // sources, while other loads - even the same item's video file - ran at many Mbit/s. So YouTube was holding
+        // back that one audio file, not the connection: another source alone never helped.
+        val connectionFast = lastFastLoadAt != 0L && now - lastFastLoadAt < 10 * 60_000L
         if (tries > 3) {
             // Once per series, so the report says why nothing more is tried (it used to stay silent).
-            if (tries == 4) PlaybackReport.add("stream for $mediaId still crawls after 3 other sources: the connection itself seems slow; trying again in a few minutes")
+            if (tries == 4) PlaybackReport.add(
+                if (connectionFast) "stream for $mediaId still crawls after 3 other sources while other loads run fast: YouTube is holding this item back; trying again in a few minutes"
+                else "stream for $mediaId still crawls after 3 other sources: the connection itself seems slow; trying again in a few minutes",
+            )
             return
         }
         val client = streamClientById[mediaId]
-        PlaybackReport.add("stream for $mediaId crawls (${client ?: "unknown client"}): trying another source (try $tries of 3)")
-        if (client != null) YTPlayerUtils.markSlowClient(mediaId, client)
+        val itag = streamItagById[mediaId]
+        val onProgressive = YTPlayerUtils.usesProgressiveAudio(mediaId)
+        when {
+            // The video file costs several times the data: only when the connection itself has shown it is fast.
+            onProgressive || tries >= 3 || (tries == 2 && !connectionFast) -> {
+                PlaybackReport.add("stream for $mediaId crawls (${client ?: "unknown client"}): trying another source (try $tries of 3)")
+                if (client != null) YTPlayerUtils.markSlowClient(mediaId, client)
+            }
+            tries == 1 -> {
+                PlaybackReport.add("stream for $mediaId crawls (${client ?: "unknown client"}, itag ${itag ?: "?"}): trying another source and audio format (try 1 of 3)")
+                if (itag != null) YTPlayerUtils.markSlowAudioItag(mediaId, itag)
+                if (client != null) YTPlayerUtils.markSlowClient(mediaId, client)
+            }
+            else -> {
+                PlaybackReport.add("stream for $mediaId still crawls: YouTube seems to hold back its audio file; playing the sound from its video file instead, which uses more data (try 2 of 3)")
+                YTPlayerUtils.useProgressiveAudio(mediaId)
+                rememberProgressiveAudio(mediaId)
+            }
+        }
         if (client == null || client == "WEB_REMIX") YTPlayerUtils.markWebRemixFailed(mediaId)
         DownloadUtil.invalidateUrl(mediaId)
         val position = player.currentPosition
@@ -2281,6 +2319,24 @@ class MusicService :
         runCatching { playerCache.removeResource(mediaId) }
         player.seekTo(player.currentMediaItemIndex, position)
         player.prepare()
+    }
+
+    // Items whose sound comes from the video file, kept across app restarts (the same podcast crawled again hours
+    // later, after the app was reopened, and had to go through every try once more).
+    private val progressiveAudioPrefs by lazy { getSharedPreferences("stalow_progressive_audio", MODE_PRIVATE) }
+
+    private fun rememberProgressiveAudio(mediaId: String) {
+        runCatching {
+            val ids = progressiveAudioPrefs.getString("ids", "").orEmpty().split(',').filter { it.isNotBlank() && it != mediaId }
+            progressiveAudioPrefs.edit().putString("ids", (ids + mediaId).takeLast(300).joinToString(",")).apply()
+        }
+    }
+
+    private fun loadProgressiveAudio() {
+        runCatching {
+            progressiveAudioPrefs.getString("ids", "").orEmpty().split(',').filter { it.isNotBlank() }
+                .forEach { YTPlayerUtils.useProgressiveAudio(it) }
+        }
     }
 
     /**
@@ -2597,7 +2653,7 @@ class MusicService :
                 // Settings > Playback report: which stream was found, and how long finding it took
                 PlaybackReport.add(
                     r.fold(
-                        { d -> streamClientById[mediaId] = d.streamClient; "stream for $mediaId: ${d.streamClient} itag ${d.format.itag} ${d.format.mimeType.substringBefore(';')} ${d.format.bitrate / 1000} kbit/s, found in ${System.currentTimeMillis() - resolveStartedAt} ms" },
+                        { d -> streamClientById[mediaId] = d.streamClient; streamItagById[mediaId] = d.format.itag; "stream for $mediaId: ${d.streamClient} itag ${d.format.itag} ${d.format.mimeType.substringBefore(';')} ${d.format.bitrate / 1000} kbit/s, found in ${System.currentTimeMillis() - resolveStartedAt} ms" },
                         { e -> "STREAM NOT FOUND for $mediaId after ${System.currentTimeMillis() - resolveStartedAt} ms: ${e.javaClass.simpleName}: ${e.message}" },
                     )
                 )
