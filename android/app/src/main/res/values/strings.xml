@@ -538,6 +538,10 @@
     <string name="stalow_playback_report_explain">If a song, podcast or video stops, cuts in and out or takes long to switch, share this report right after it happens. It lists what playback did in the last minutes (loading, stalls, errors, connection speed, downloads), without any links or personal details. Nothing is sent unless you share it.</string>
     <string name="stalow_playback_report_share">Share playback report</string>
     <string name="stalow_playback_report_lines">%1$d lines recorded</string>
+    <string name="stalow_playback_report_save">Save report to Downloads</string>
+    <string name="stalow_playback_report_save_desc">Saves it as a text file you can attach in any app</string>
+    <string name="stalow_playback_report_saved">Saved to Downloads: %1$s</string>
+    <string name="stalow_playback_report_save_failed">Could not save the report</string>
     <string name="stalow_playback_report_clear">Clear the report</string>
     <string name="stalow_bookmarks_empty">No bookmarks yet. While a podcast, shiur or long video plays, press Bookmark in the player to save your place.</string>
     <string name="stalow_bookmark_remove">Remove bookmark</string>

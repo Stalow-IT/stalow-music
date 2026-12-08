@@ -313,6 +313,10 @@
     <string name="stalow_playback_report_explain">אם שיר, פודקאסט או סרטון נעצר, נקטע לסירוגין או מתחלף לאט, שתפו את הדוח הזה מיד אחרי שזה קורה. הוא מפרט מה ההשמעה עשתה בדקות האחרונות (טעינה, עצירות, שגיאות, מהירות חיבור, הורדות), בלי קישורים או פרטים אישיים. שום דבר לא נשלח אם לא תשתפו.</string>
     <string name="stalow_playback_report_share">שיתוף דוח ההשמעה</string>
     <string name="stalow_playback_report_lines">%1$d שורות נרשמו</string>
+    <string name="stalow_playback_report_save">שמירת הדוח בהורדות</string>
+    <string name="stalow_playback_report_save_desc">נשמר כקובץ טקסט שאפשר לצרף בכל אפליקציה</string>
+    <string name="stalow_playback_report_saved">נשמר בהורדות: %1$s</string>
+    <string name="stalow_playback_report_save_failed">לא ניתן לשמור את הדוח</string>
     <string name="stalow_playback_report_clear">ניקוי הדוח</string>
     <string name="stalow_bookmarks_empty">עדיין אין סימניות. בזמן שפודקאסט, שיעור או סרטון ארוך מתנגן, לחצו על סימנייה בנגן כדי לשמור את המקום.</string>
     <string name="stalow_bookmark_remove">הסרת הסימנייה</string>

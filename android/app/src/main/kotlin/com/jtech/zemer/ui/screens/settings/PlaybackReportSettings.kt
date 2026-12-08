@@ -90,6 +90,23 @@ fun PlaybackReportSettings(
                 )
             }, {
                 PreferenceEntry(
+                    title = { Text(stringResource(R.string.stalow_playback_report_save)) },
+                    description = stringResource(R.string.stalow_playback_report_save_desc),
+                    icon = { Icon(painterResource(R.drawable.download), null) },
+                    onClick = {
+                        val header = "Stalow Music ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}) on Android ${Build.VERSION.RELEASE}, ${Build.MANUFACTURER} ${Build.MODEL}"
+                        val crash = java.io.File(context.filesDir, PlaybackReport.CRASH_FILE)
+                        val crashText = if (crash.exists()) runCatching { crash.readText() }.getOrDefault("") else ""
+                        val name = saveReportToDownloads(context, PlaybackReport.textNewestFirst(header, crashText))
+                        android.widget.Toast.makeText(
+                            context,
+                            if (name != null) context.getString(R.string.stalow_playback_report_saved, name)
+                            else context.getString(R.string.stalow_playback_report_save_failed),
+                            android.widget.Toast.LENGTH_LONG,
+                        ).show()
+                    },
+                )
+                PreferenceEntry(
                     title = { Text(stringResource(R.string.stalow_playback_report_clear)) },
                     icon = { Icon(painterResource(R.drawable.history), null) },
                     onClick = { PlaybackReport.clear(); java.io.File(context.filesDir, PlaybackReport.CRASH_FILE).delete(); lines = 0 },
@@ -105,3 +122,29 @@ fun PlaybackReportSettings(
         colors = zemerTopAppBarColors(),
     )
 }
+
+/**
+ * Writes the report to the phone's public Downloads folder, where any app (a chat, email, Files) can pick it
+ * up as an attachment. Returns the file name, or null when it could not be saved.
+ */
+private fun saveReportToDownloads(context: android.content.Context, text: String): String? = runCatching {
+    val stamp = java.text.SimpleDateFormat("yyyy-MM-dd_HH-mm", java.util.Locale.US).format(java.util.Date())
+    val name = "stalow-playback-report_$stamp.txt"
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        val values = android.content.ContentValues().apply {
+            put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, name)
+            put(android.provider.MediaStore.MediaColumns.MIME_TYPE, "text/plain")
+            put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH, android.os.Environment.DIRECTORY_DOWNLOADS)
+        }
+        val resolver = context.contentResolver
+        val uri = resolver.insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: return null
+        resolver.openOutputStream(uri)?.use { it.write(text.toByteArray(Charsets.UTF_8)) } ?: return null
+        name
+    } else {
+        @Suppress("DEPRECATION")
+        val dir = android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOWNLOADS)
+        dir.mkdirs()
+        java.io.File(dir, name).writeText(text)
+        name
+    }
+}.getOrNull()
