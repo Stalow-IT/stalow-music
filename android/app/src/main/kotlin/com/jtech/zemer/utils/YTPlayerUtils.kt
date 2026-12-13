@@ -234,20 +234,29 @@ object YTPlayerUtils {
         // best remux-capable rung at or below it (the download path, which has no ladder up front).
         videoItag: Int? = null,
         videoQualityTarget: String? = null,
+        // Stalow: only the sources that need no cipher and no token (VISIONOS). Used as a second, parallel
+        // resolution when the normal one is slow: a report showed 77 s to start a bookmark right after app start,
+        // while the web clients' cipher/token machinery warmed up.
+        directOnly: Boolean = false,
     ): Result<PlaybackData> = runCatching {
-        val mainClient = if (MAIN_CLIENT.clientName in disabledStreamClients) {
+        val mainClient = if (directOnly) {
+            STREAM_FALLBACK_CLIENTS.firstOrNull { !clientNeedsNTransform(it) }
+                ?: throw PlaybackException("No direct stream source enabled", null, PlaybackException.ERROR_CODE_REMOTE_ERROR)
+        } else if (MAIN_CLIENT.clientName in disabledStreamClients) {
             STREAM_FALLBACK_CLIENTS.firstOrNull()
                 ?: throw PlaybackException("All stream sources are disabled", null, PlaybackException.ERROR_CODE_REMOTE_ERROR)
         } else {
             MAIN_CLIENT
         }
-        val fallbackClients = STREAM_FALLBACK_CLIENTS.filter { it.clientName != mainClient.clientName }.toTypedArray()
+        val fallbackClients = STREAM_FALLBACK_CLIENTS
+            .filter { it.clientName != mainClient.clientName && (!directOnly || !clientNeedsNTransform(it)) }
+            .toTypedArray()
 
         Timber.tag(TAG).d( "=== Stream resolution START for videoId=$videoId ===")
         Timber.tag(TAG).d( "Main client: ${mainClient.clientName}, audioQuality=$audioQuality, preferVideo=$preferVideo")
 
         val defaultStreamTtlSeconds = 6 * 60 * 60 // 6 hours
-        val signatureTimestamp = getSignatureTimestampOrNull(videoId)
+        val signatureTimestamp = if (directOnly) null else getSignatureTimestampOrNull(videoId)
         Timber.tag(TAG).d( "Signature timestamp: ${signatureTimestamp ?: "FAILED/null"}")
 
         // Enhanced authentication validation with SAPISID check
@@ -262,7 +271,9 @@ object YTPlayerUtils {
 
         // Generate PoToken for web clients
         val poTokenResult: PoTokenResult? = try {
-            if (sessionId == null) {
+            if (directOnly) {
+                null
+            } else if (sessionId == null) {
                 Timber.tag(TAG).d( "PoToken SKIPPED: sessionId is null")
                 null
             } else {

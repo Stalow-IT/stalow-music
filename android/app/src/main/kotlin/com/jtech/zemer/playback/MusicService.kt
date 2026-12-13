@@ -168,6 +168,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -2695,11 +2696,36 @@ class MusicService :
 
             val resolveStartedAt = System.currentTimeMillis()
             val playbackData = runBlocking(Dispatchers.IO) {
-                YTPlayerUtils.playerResponseForPlayback(
-                    mediaId,
-                    audioQuality = audioQuality,
-                    connectivityManager = connectivityManager,
-                )
+                // Stalow: when the normal resolution is slow (cipher/token warming up: 77 s in a report), a second one
+                // from the direct sources runs alongside it, and the first stream found plays.
+                val normal = async {
+                    YTPlayerUtils.playerResponseForPlayback(
+                        mediaId,
+                        audioQuality = audioQuality,
+                        connectivityManager = connectivityManager,
+                    )
+                }
+                kotlinx.coroutines.withTimeoutOrNull(SLOW_RESOLVE_MS) { normal.await() }?.let { return@runBlocking it }
+                PlaybackReport.add("finding a stream for $mediaId takes over ${SLOW_RESOLVE_MS / 1000} s: also trying a direct source")
+                val direct = async {
+                    YTPlayerUtils.playerResponseForPlayback(
+                        mediaId,
+                        audioQuality = audioQuality,
+                        connectivityManager = connectivityManager,
+                        directOnly = true,
+                    )
+                }
+                val first = kotlinx.coroutines.selects.select {
+                    normal.onAwait { it }
+                    direct.onAwait { it }
+                }
+                val result = if (first.isSuccess) first else {
+                    val other = if (normal.isCompleted && normal.getCompleted() === first) direct else normal
+                    other.await().takeIf { it.isSuccess } ?: first
+                }
+                normal.cancel()
+                direct.cancel()
+                result
             }.also { r ->
                 // Settings > Playback report: which stream was found, and how long finding it took
                 PlaybackReport.add(
@@ -3712,6 +3738,8 @@ class MusicService :
         const val CHUNK_LENGTH = 512 * 1024L
         /** After this, an item whose stream crawls may try other sources again (see recoverSlowStream). */
         const val SLOW_TRIES_RESET_MS = 5 * 60_000L
+        /** After this, a second resolution from the direct sources runs alongside a slow normal one. */
+        const val SLOW_RESOLVE_MS = 6_000L
         // How long after a video→audio revert a player error is treated as the revert's own transient
         // re-prepare failure (recover via URL refresh) rather than a normal unrecoverable error.
         private const val REVERT_RECOVERY_WINDOW_MS = 6_000L
