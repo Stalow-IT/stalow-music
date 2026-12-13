@@ -76,11 +76,24 @@ object YTPlayerUtils {
 
     /** Take [videoId]'s sound from the combined video file from now on (more data, but not held back). */
     fun useProgressiveAudio(videoId: String) {
+        if (videoId in progressiveFailed) return
         audioFromProgressive.add(videoId)
         slowClients.remove(videoId)
     }
 
     fun usesProgressiveAudio(videoId: String): Boolean = videoId in audioFromProgressive
+
+    // A report: YouTube later cut the same item's video file off at 2 MB too. Once that happens the item goes
+    // back to its audio file and is not moved to the video file again while the app runs.
+    private val progressiveFailed = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+
+    fun stopProgressiveAudio(videoId: String) {
+        audioFromProgressive.remove(videoId)
+        progressiveFailed.add(videoId)
+        slowClients.remove(videoId)
+    }
+
+    fun progressiveAudioFailed(videoId: String): Boolean = videoId in progressiveFailed
 
     /**
      * Cleared when the cipher recovers (player config refreshed after a stream rejection): the

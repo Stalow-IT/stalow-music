@@ -743,6 +743,8 @@ class VideoModeController(
         }
         reportException(error, "Video mode playback error")
         PlaybackReport.add("video playback error, back to audio: ${error.errorCodeName}")
+        // Not straight back into video by auto start: a report showed it re-open the same failing video at once.
+        service.currentMediaMetadata.value?.id?.let { autoStartedId = it }
         exitVideoModeSameItem()
         scope.launch { _videoErrorEvents.emit(Unit) }
         return !wasLocal

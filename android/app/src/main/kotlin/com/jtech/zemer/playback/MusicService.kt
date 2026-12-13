@@ -2037,6 +2037,24 @@ class MusicService :
         // invalidate the wrong (audio) cache entry and loop.
         if (videoModeController.onPlayerError(error)) return
 
+        // Stalow: the sound taken from an item's video file (see recoverSlowStream) failed - a report showed YouTube
+        // cutting a video file off at 2 MB. Go back to its audio file instead of stopping or skipping the item.
+        val progressiveId = player.currentMediaItem?.mediaId
+        if (progressiveId != null && relayModeNow != true && sabrModeNow != true && isNetworkConnected.value &&
+            playbackSourceIsLocal[progressiveId] != true && YTPlayerUtils.usesProgressiveAudio(progressiveId)
+        ) {
+            PlaybackReport.add("the video file's sound failed for $progressiveId (${error.errorCodeName}): back to its audio file")
+            YTPlayerUtils.stopProgressiveAudio(progressiveId)
+            forgetProgressiveAudio(progressiveId)
+            DownloadUtil.invalidateUrl(progressiveId)
+            val position = player.currentPosition
+            player.stop()
+            runCatching { playerCache.removeResource(progressiveId) }
+            player.seekTo(player.currentMediaItemIndex, position)
+            player.prepare()
+            return
+        }
+
         // Check for expired URL (403 error) - needs immediate URL refresh. RELAY is excluded: a relay URL
         // is deterministic, so the YouTube cipher/URL-refresh path would re-resolve to the SAME url and 403
         // again, looping forever instead of advancing. A relay 403 falls through to the relay skip in
@@ -2296,7 +2314,7 @@ class MusicService :
         val onProgressive = YTPlayerUtils.usesProgressiveAudio(mediaId)
         when {
             // The video file costs several times the data: only when the connection itself has shown it is fast.
-            onProgressive || tries >= 3 || (tries == 2 && !connectionFast) -> {
+            onProgressive || tries >= 3 || (tries == 2 && (!connectionFast || YTPlayerUtils.progressiveAudioFailed(mediaId))) -> {
                 PlaybackReport.add("stream for $mediaId crawls (${client ?: "unknown client"}): trying another source (try $tries of 3)")
                 if (client != null) YTPlayerUtils.markSlowClient(mediaId, client)
             }
@@ -2329,6 +2347,13 @@ class MusicService :
         runCatching {
             val ids = progressiveAudioPrefs.getString("ids", "").orEmpty().split(',').filter { it.isNotBlank() && it != mediaId }
             progressiveAudioPrefs.edit().putString("ids", (ids + mediaId).takeLast(300).joinToString(",")).apply()
+        }
+    }
+
+    private fun forgetProgressiveAudio(mediaId: String) {
+        runCatching {
+            val ids = progressiveAudioPrefs.getString("ids", "").orEmpty().split(',').filter { it.isNotBlank() && it != mediaId }
+            progressiveAudioPrefs.edit().putString("ids", ids.joinToString(",")).apply()
         }
     }
 
