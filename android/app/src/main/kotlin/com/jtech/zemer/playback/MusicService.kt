@@ -1893,6 +1893,7 @@ class MusicService :
         // Video-mode rebuffer guard: repeated mid-play stalls on a streaming rendition downgrade one
         // quality rung (the controller ignores seeks and non-video playback).
         videoModeController.onPlaybackStateChanged(playbackState)
+        stutterGuard(playbackState)
         // A broadcast never ends: reaching STATE_ENDED means the runway ran out (top-up lost a
         // race) - re-tune to the live schedule instead of parking in silence.
         if (playbackState == Player.STATE_ENDED) {
@@ -1925,6 +1926,7 @@ class MusicService :
         // A user seek legitimately buffers — the rebuffer guard must not count it as a stall.
         if (reason == Player.DISCONTINUITY_REASON_SEEK || reason == Player.DISCONTINUITY_REASON_SEEK_ADJUSTMENT) {
             videoModeController.onSeekDiscontinuity()
+            lastUserSeekAt = android.os.SystemClock.elapsedRealtime()
         }
         // Watch-time honesty: a seek closes the watched segment at the departed position (seeking is
         // never watched time), and an item change captures where the old listen really ended.
@@ -2319,6 +2321,38 @@ class MusicService :
         }
     }
 
+    // Stalow: a stream that trickles just below what the sound needs never times out, so [slowStreamGuard] never
+    // fired: a report showed a podcast stopping every 4-5 s for over five minutes (14-22 kbit/s for a 57 kbit/s
+    // stream, one timeout in all that time). Three sound-ran-dry stops within a minute count as a crawl too.
+    private val stutterTimes = ArrayDeque<Long>()
+    private var stutterId: String? = null
+    private var stutterSeenReady = false
+    @Volatile private var lastUserSeekAt = 0L
+
+    private fun stutterGuard(state: Int) {
+        val id = player.currentMediaItem?.mediaId
+        if (id != stutterId) { stutterId = id; stutterTimes.clear(); stutterSeenReady = false }
+        when (state) {
+            Player.STATE_READY -> stutterSeenReady = true
+            Player.STATE_BUFFERING -> {
+                if (!stutterSeenReady || id == null || !player.playWhenReady) return
+                if (videoModeController.isVideoMode.value || relayModeNow == true || sabrModeNow == true) return
+                if (playbackSourceIsLocalFile(id)) return
+                val now = android.os.SystemClock.elapsedRealtime()
+                if (now - lastUserSeekAt < 6_000L) return
+                stutterTimes.addLast(now)
+                while (stutterTimes.isNotEmpty() && now - stutterTimes.first() > 60_000L) stutterTimes.removeFirst()
+                if (stutterTimes.size >= 3) {
+                    stutterTimes.clear()
+                    stutterSeenReady = false
+                    PlaybackReport.add("$id stopped 3 times within a minute (the stream comes slower than the sound plays)")
+                    recoverSlowStream(id)
+                }
+            }
+            else -> {}
+        }
+    }
+
     private fun recoverSlowStream(mediaId: String) {
         val now = android.os.SystemClock.elapsedRealtime()
         val (tries, _) = slowRecoveries.compute(mediaId) { _, prior ->
@@ -2327,7 +2361,7 @@ class MusicService :
         // A report (long podcast): the first 512 KB of every fresh link came at once, then ~8 kbit/s from all four
         // sources, while other loads - even the same item's video file - ran at many Mbit/s. So YouTube was holding
         // back that one audio file, not the connection: another source alone never helped.
-        val connectionFast = lastFastLoadAt != 0L && now - lastFastLoadAt < 10 * 60_000L
+        val connectionFast = lastFastLoadAt != 0L && now - lastFastLoadAt < 30 * 60_000L
         if (tries > 3) {
             // Once per series, so the report says why nothing more is tried (it used to stay silent).
             if (tries == 4) PlaybackReport.add(
