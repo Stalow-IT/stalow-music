@@ -32,6 +32,8 @@ class EpisodePositionTracker(
     private val scope: CoroutineScope,
     private val database: MusicDatabase,
     private val isCasting: () -> Boolean,
+    // Stalow: every saved position also moves the item's bookmark along (or removes it once finished).
+    private val onPositionSaved: (id: String, positionMs: Long) -> Unit = { _, _ -> },
 ) {
     private var positionSaverJob: Job? = null
 
@@ -124,6 +126,7 @@ class EpisodePositionTracker(
         player.currentMediaItem?.metadata?.takeIf { it.tracksPosition() && !isCasting() }?.let { meta ->
             val positionMs = player.currentPosition
             if (EpisodeResume.shouldSave(positionMs)) {
+                onPositionSaved(meta.id, positionMs)
                 runBlocking(Dispatchers.IO) { database.updateEpisodePosition(meta.id, positionMs) }
             }
         }
@@ -168,6 +171,7 @@ class EpisodePositionTracker(
      */
     private fun persistPosition(episodeId: String, positionMs: Long, meta: MediaMetadata? = null) {
         if (!EpisodeResume.shouldSave(positionMs)) return
+        onPositionSaved(episodeId, positionMs)
         database.query {
             val rows = updateEpisodePosition(episodeId, positionMs)
             if (rows == 0 && meta != null) {

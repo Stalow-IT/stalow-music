@@ -248,7 +248,22 @@ class MusicService :
     // Podcast-episode resume (persist position + seek back on the next open). Extracted from this service
     // so the resume policy lives in one place; no-ops for songs and while casting.
     private val episodePositionTracker by lazy {
-        EpisodePositionTracker(player, scope, database) { discoveryHandler.isConnected }
+        EpisodePositionTracker(player, scope, database, { discoveryHandler.isConnected }, ::followBookmark)
+    }
+
+    // Stalow: a bookmarked item that is listened on keeps its bookmark at the newest place, and loses it once
+    // finished (ended, or within a minute of the end).
+    private fun followBookmark(id: String, positionMs: Long) {
+        scope.launch(Dispatchers.IO) {
+            runCatching {
+                dataStore.edit { prefs ->
+                    val list = com.jtech.zemer.playback.Bookmarks.decode(prefs[com.jtech.zemer.playback.BookmarksKey])
+                    com.jtech.zemer.playback.Bookmarks.follow(list, id, positionMs)?.let {
+                        prefs[com.jtech.zemer.playback.BookmarksKey] = com.jtech.zemer.playback.Bookmarks.encode(it)
+                    }
+                }
+            }
+        }
     }
 
     // Adapts the real media3 Player to the reporter's PlaybackProbe seam (read-only; each member
@@ -2248,7 +2263,10 @@ class MusicService :
             val now = android.os.SystemClock.elapsedRealtime()
             timeouts.addLast(now)
             while (timeouts.isNotEmpty() && now - timeouts.first() > 60_000) timeouts.removeFirst()
-            if (timeouts.size >= 2) {
+            // A timeout right after fast loads is YouTube holding the item back (the first 512 KB, about a minute of
+            // sound, comes at once, then a trickle): act on the first one. Otherwise wait for a second, as before.
+            val connectionFast = lastFastLoadAt != 0L && now - lastFastLoadAt < 2 * 60_000L
+            if (timeouts.size >= (if (connectionFast) 1 else 2)) {
                 timeouts.clear()
                 recoverSlowStream(id)
             }
