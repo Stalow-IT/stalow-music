@@ -1755,6 +1755,12 @@ class MusicService :
         songMimeCache.remove(mediaId)
     }
 
+    /** Drops the cached bytes of a video rendition key (after a video error, so a retry starts clean). */
+    fun dropCachedBytes(key: String) {
+        runCatching { playerCache.removeResource(key) }
+        videoKeyItagCache.remove(key)
+    }
+
     override fun onMediaItemTransition(
         mediaItem: MediaItem?,
         reason: Int,
@@ -2645,7 +2651,7 @@ class MusicService :
                 // key, but its resolved itag flips with metered state (18 metered / 22 unmetered) — so
                 // it gets the same drift purge as the merge-audio key; an explicit rung key can't drift.
                 if (renditionItag == null) {
-                    seedPlainVideoKey(renditionId, videoUrl, nonNullVideo.format.itag, videoExpiry)
+                    seedPlainVideoKey(renditionId, videoUrl, nonNullVideo.format.itag, videoExpiry, nonNullVideo.format.contentLength)
                 } else {
                     songUrlCache[mediaId] = videoUrl to videoExpiry
                 }
@@ -2954,11 +2960,21 @@ class MusicService :
      * an itag change (the automatic pick's itag flips with metered state). Shared by the resolver's
      * own plain-key path and [prefetchVideoRendition] so the drift guard can't be bypassed.
      */
-    private fun seedPlainVideoKey(renditionId: String, streamUrl: String, itag: Int, expiry: Long) {
+    private fun seedPlainVideoKey(renditionId: String, streamUrl: String, itag: Int, expiry: Long, contentLength: Long? = null) {
         val plainKey = VideoRendition.key(renditionId)
         val previous = videoKeyItagCache.put(plainKey, itag)
         if (previous != null && previous != itag) {
             runCatching { playerCache.removeResource(plainKey) }
+        } else if (previous == null) {
+            // Stalow: the itag memory is lost when the app closes, but the cached bytes stay. Bytes left from an
+            // earlier, different format made video fail at the same spot every time (a report: 2 MB in, an
+            // EOFException, back to audio - again and again). Unless the cached length matches this file, drop them.
+            runCatching {
+                if (playerCache.getCachedBytes(plainKey, 0, Long.MAX_VALUE) > 0) {
+                    val cachedLength = androidx.media3.datasource.cache.ContentMetadata.getContentLength(playerCache.getContentMetadata(plainKey))
+                    if (contentLength == null || contentLength <= 0 || cachedLength != contentLength) playerCache.removeResource(plainKey)
+                }
+            }
         }
         songUrlCache[plainKey] = streamUrl to expiry
     }
@@ -3044,7 +3060,7 @@ class MusicService :
                         videoId, data.videoQualities, data.format.itag,
                     )
                     val expiry = System.currentTimeMillis() + (data.streamExpiresInSeconds * 1000L)
-                    seedPlainVideoKey(videoId, data.streamUrl, data.format.itag, expiry)
+                    seedPlainVideoKey(videoId, data.streamUrl, data.format.itag, expiry, data.format.contentLength)
                     seedVideoUrlCaches(videoId, data)
                 }.onFailure {
                     Timber.tag("MusicService").d(it, "Video rendition prefetch failed for %s", videoId)

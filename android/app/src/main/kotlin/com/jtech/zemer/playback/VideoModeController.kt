@@ -213,6 +213,7 @@ class VideoModeController(
     // The item video was last started for automatically: once per item, so leaving video (Audio only,
     // lyrics, an error) is never undone by the next availability recompute of the same item.
     private var autoStartedId: String? = null
+    private val videoRetriedAt = HashMap<String, Long>()
 
     /**
      * A podcast episode or an approved Podcasts / Shiurim / Videos channel's upload (the item IS a video:
@@ -747,10 +748,24 @@ class VideoModeController(
             // and the rebuffer guard handles that.
         }
         reportException(error, "Video mode playback error")
-        PlaybackReport.add("video playback error, back to audio: ${error.errorCodeName}")
+        // Stalow: drop the rendition's cached bytes too - bytes from an earlier, different format made video fail at
+        // the same spot every time. Then one fresh try, unless this item's video already failed in the last minutes.
+        if (!wasLocal) {
+            videoModeVideoKey?.let { service.dropCachedBytes(it) }
+            videoRenditionId?.let { service.dropCachedBytes(VideoRendition.key(it)) }
+        }
+        val failedId = service.currentMediaMetadata.value?.id
+        val now = android.os.SystemClock.elapsedRealtime()
+        val retry = !wasLocal && failedId != null &&
+            (videoRetriedAt[failedId]?.let { now - it > 5 * 60_000L } ?: true)
+        if (retry) videoRetriedAt[failedId!!] = now
+        PlaybackReport.add("video playback error, back to audio: ${error.errorCodeName}" + if (retry) " (trying video once more, fresh)" else "")
         // Not straight back into video by auto start: a report showed it re-open the same failing video at once.
-        service.currentMediaMetadata.value?.id?.let { autoStartedId = it }
+        failedId?.let { autoStartedId = it }
         exitVideoModeSameItem()
+        if (retry) mainHandler.postDelayed({
+            if (service.currentMediaMetadata.value?.id == failedId && !_isVideoMode.value) setVideoMode(true, "retry after a video error")
+        }, 1_500L)
         scope.launch { _videoErrorEvents.emit(Unit) }
         return !wasLocal
     }
