@@ -2043,9 +2043,16 @@ class MusicService :
         if (progressiveId != null && relayModeNow != true && sabrModeNow != true && isNetworkConnected.value &&
             playbackSourceIsLocal[progressiveId] != true && YTPlayerUtils.usesProgressiveAudio(progressiveId)
         ) {
-            PlaybackReport.add("the video file's sound failed for $progressiveId (${error.errorCodeName}): back to its audio file")
-            YTPlayerUtils.stopProgressiveAudio(progressiveId)
-            forgetProgressiveAudio(progressiveId)
+            val now = android.os.SystemClock.elapsedRealtime()
+            val prior = progressiveFailures.put(progressiveId, now)
+            if (prior != null && now - prior < 3 * 60_000L) {
+                PlaybackReport.add("the video file's sound failed again for $progressiveId (${error.errorCodeName}): back to its audio file")
+                YTPlayerUtils.stopProgressiveAudio(progressiveId)
+                forgetProgressiveAudio(progressiveId)
+            } else {
+                // Often just a stale link (a report: right after video was switched off, a fresh link played on).
+                PlaybackReport.add("the video file's sound failed for $progressiveId (${error.errorCodeName}): fetching a fresh link")
+            }
             DownloadUtil.invalidateUrl(progressiveId)
             val position = player.currentPosition
             player.stop()
@@ -2197,6 +2204,7 @@ class MusicService :
     // Stalow: which client served each item's audio stream (for the slow-stream recovery below).
     private val streamClientById = java.util.concurrent.ConcurrentHashMap<String, String>()
     private val streamItagById = java.util.concurrent.ConcurrentHashMap<String, Int>()
+    private val progressiveFailures = java.util.concurrent.ConcurrentHashMap<String, Long>()
     // When a load last brought 256 KB+ in under 4 s: proof the connection itself is fast (see recoverSlowStream).
     @Volatile private var lastFastLoadAt = 0L
     // mediaId -> (tries used, when the first of them was made). The tries come back after SLOW_TRIES_RESET_MS:

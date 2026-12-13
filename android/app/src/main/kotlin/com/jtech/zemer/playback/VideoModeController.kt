@@ -564,7 +564,12 @@ class VideoModeController(
             // preference value hasn't arrived yet (see the field's kdoc).
             blockVideos = blockVideosNow ?: true,
             stationBroadcast = service.isStationBroadcast.value,
-            localVideoFile = meta.isVideo && service.playbackSourceIsLocalFile(id),
+            // Stalow: an item whose sound already comes from its combined video file (YouTube held back its audio
+            // file) carries the picture too: video just shows it, like a downloaded video file. A separate video
+            // stream was cut off at 2 MB for such an item in a report, so video jumped straight back to audio.
+            localVideoFile = (meta.isVideo && service.playbackSourceIsLocalFile(id)) ||
+                (com.jtech.zemer.utils.YTPlayerUtils.usesProgressiveAudio(id) &&
+                    !service.isRelayPlaybackMode() && !service.isSabrPlaybackMode()),
             online = service.isNetworkConnected.value,
             musicVideoType = avail?.musicVideoType,
             // The in-memory registry OR the persisted SongEntity.isVideo flag (Song.toMediaMetadata):
