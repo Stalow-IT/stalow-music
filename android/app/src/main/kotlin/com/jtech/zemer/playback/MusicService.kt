@@ -2715,14 +2715,11 @@ class MusicService :
                         directOnly = true,
                     )
                 }
-                val first = kotlinx.coroutines.selects.select {
-                    normal.onAwait { it }
-                    direct.onAwait { it }
+                val (first, other) = kotlinx.coroutines.selects.select {
+                    normal.onAwait { it to direct }
+                    direct.onAwait { it to normal }
                 }
-                val result = if (first.isSuccess) first else {
-                    val other = if (normal.isCompleted && normal.getCompleted() === first) direct else normal
-                    other.await().takeIf { it.isSuccess } ?: first
-                }
+                val result = if (first.isSuccess) first else other.await().takeIf { it.isSuccess } ?: first
                 normal.cancel()
                 direct.cancel()
                 result
