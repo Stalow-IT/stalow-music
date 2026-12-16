@@ -199,7 +199,7 @@ fun OnlineSearchScreen(
             }
         }
 
-        items(viewState.history, key = { "history_${it.query}" }) { history ->
+        items(viewState.history.distinctBy { it.query }, key = { "history_${it.query}" }) { history ->
             SuggestionItem(
                 query = history.query,
                 online = false,
@@ -228,7 +228,7 @@ fun OnlineSearchScreen(
             )
         }
 
-        items(viewState.suggestions, key = { "suggestion_$it" }) { query ->
+        items(viewState.suggestions.distinct(), key = { "suggestion_$it" }) { query ->
             SuggestionItem(
                 query = query,
                 online = true,
@@ -260,7 +260,7 @@ fun OnlineSearchScreen(
             }
         }
 
-        items(displayItems, key = { "item_${it.id}" }) { item ->
+        items(displayItems.distinctBy { it.id }, key = { "item_${it.id}" }) { item ->
             // ONE activation path for tap and D-pad select (the results screen's convention) — the
             // previous duplicated when-blocks drifted once already (episode routing).
             val activate = {

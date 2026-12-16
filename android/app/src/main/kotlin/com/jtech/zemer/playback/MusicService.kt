@@ -2091,6 +2091,8 @@ class MusicService :
         // again, looping forever instead of advancing. A relay 403 falls through to the relay skip in
         // handleUnrecoverablePlayerError.
         if (PlaybackErrors.isExpiredStreamUrl(error) && relayModeNow != true) {
+            val refusedId = player.currentMediaItem?.mediaId
+            if (refusedId != null && sabrModeNow != true && escalateRefusedItem(refusedId)) return
             Timber.d("Expired URL detected (403), refreshing stream URL")
             handleExpiredUrlError()
             return
@@ -2359,6 +2361,43 @@ class MusicService :
         }
     }
 
+    // Stalow: an item every source refuses (a report: one podcast refused with 403 every ten seconds for a day, the
+    // app retrying the same last source forever and never reaching its video file).
+    private val refusals = java.util.concurrent.ConcurrentHashMap<String, Pair<Int, Long>>()
+
+    /** True when the refusal was handled here (moved to the video file, or skipped); false = refresh the link as before. */
+    private fun escalateRefusedItem(id: String): Boolean {
+        if (playbackSourceIsLocal[id] == true) return false
+        val now = android.os.SystemClock.elapsedRealtime()
+        val (count, _) = refusals.compute(id) { _, prior ->
+            if (prior == null || now - prior.second > 10 * 60_000L) 1 to now else (prior.first + 1) to prior.second
+        }!!
+        if (count >= 2 && moveToVideoFile(id, "every source refuses its audio file (HTTP 403)")) return true
+        if (count >= 6) {
+            PlaybackReport.add("nothing plays for $id after $count refusals: going on to the next item")
+            refusals.remove(id)
+            if (player.hasNextMediaItem()) { player.seekToNextMediaItem(); player.prepare(); player.play() } else player.pause()
+            return true
+        }
+        return false
+    }
+
+    /** Takes [id]'s sound from its video file from now on and restarts it in place. False when that is not possible. */
+    private fun moveToVideoFile(id: String, why: String): Boolean {
+        if (relayModeNow == true || sabrModeNow == true || playbackSourceIsLocal[id] == true) return false
+        if (YTPlayerUtils.usesProgressiveAudio(id) || YTPlayerUtils.progressiveAudioFailed(id)) return false
+        PlaybackReport.add("$id: $why; playing the sound from its video file instead, which uses more data")
+        YTPlayerUtils.useProgressiveAudio(id)
+        rememberProgressiveAudio(id)
+        DownloadUtil.invalidateUrl(id)
+        val position = player.currentPosition
+        player.stop()
+        runCatching { playerCache.removeResource(id) }
+        player.seekTo(player.currentMediaItemIndex, position)
+        player.prepare()
+        return true
+    }
+
     private var lastRefreshAt = 0L
     private var lastRefreshId: String? = null
 
@@ -2377,6 +2416,7 @@ class MusicService :
         val position = player.currentPosition
         PlaybackReport.add("refresh pressed for $id at ${position / 1000}s" + if (again) " (again: next source)" else "")
         if (again && playbackSourceIsLocal[id] != true && relayModeNow != true) {
+            if (moveToVideoFile(id, "Refresh pressed again")) { player.play(); return }
             slowRecoveries.remove(id)
             recoverSlowStream(id)
             player.play()
