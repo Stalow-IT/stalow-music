@@ -2359,6 +2359,39 @@ class MusicService :
         }
     }
 
+    private var lastRefreshAt = 0L
+    private var lastRefreshId: String? = null
+
+    /**
+     * Stalow: the player's Refresh button, for an item that is stuck. The first press starts it again from the same
+     * place with a fresh link and none of its saved bytes; a second press within two minutes moves it to the next
+     * source (the same steps as a crawling stream: another format, then the video file).
+     */
+    fun refreshCurrent() {
+        val id = player.currentMediaItem?.mediaId ?: return
+        val now = android.os.SystemClock.elapsedRealtime()
+        val again = id == lastRefreshId && now - lastRefreshAt < 2 * 60_000L
+        lastRefreshId = id
+        lastRefreshAt = now
+        if (videoModeController.isVideoMode.value) videoModeController.revertToAudio()
+        val position = player.currentPosition
+        PlaybackReport.add("refresh pressed for $id at ${position / 1000}s" + if (again) " (again: next source)" else "")
+        if (again && playbackSourceIsLocal[id] != true && relayModeNow != true) {
+            slowRecoveries.remove(id)
+            recoverSlowStream(id)
+            player.play()
+            return
+        }
+        if (playbackSourceIsLocal[id] != true) {
+            DownloadUtil.invalidateUrl(id)
+            runCatching { playerCache.removeResource(id) }
+        }
+        player.stop()
+        player.seekTo(player.currentMediaItemIndex, position)
+        player.prepare()
+        player.play()
+    }
+
     private fun recoverSlowStream(mediaId: String) {
         val now = android.os.SystemClock.elapsedRealtime()
         val (tries, _) = slowRecoveries.compute(mediaId) { _, prior ->

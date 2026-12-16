@@ -130,6 +130,9 @@ class PlayerConnection(
     fun setVideoMode(enabled: Boolean, reason: String = "") = service.videoModeController.setVideoMode(enabled, reason)
     /** The user's Video / Audio only choice: switches now and is remembered for the next videos and podcasts. */
     fun chooseVideo(video: Boolean) = service.videoModeController.chooseVideo(video)
+
+    /** Stalow: start a stuck item again (see MusicService.refreshCurrent). */
+    fun refresh() = service.refreshCurrent()
     fun pauseAutoVideo(paused: Boolean) = service.videoModeController.pauseAutoVideo(paused)
     fun onAppBackground() = service.videoModeController.onAppBackground()
     fun onAppForeground() = service.videoModeController.onAppForeground()

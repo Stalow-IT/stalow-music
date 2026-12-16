@@ -66,6 +66,7 @@ fun StalowPlayerActionRow(
             StalowBookmarkButton(mediaMetadata, Modifier.weight(1f))
         }
         StalowWatchVideoTile(Modifier.weight(1f))
+        StalowRefreshTile(Modifier.weight(1f))
         if (mediaMetadata != null && !mediaMetadata.isEpisode) {
             StalowDownloadButton(mediaMetadata, Modifier.weight(1f))
         }
@@ -197,6 +198,33 @@ private fun androidx.compose.foundation.layout.RowScope.StalowWatchVideoTile(mod
         icon = R.drawable.ondemand_video,
         label = stringResource(R.string.video),
         onClick = { playerConnection.chooseVideo(true) },
+        modifier = modifier,
+    )
+}
+
+/**
+ * Stalow: Refresh, for a stuck item. Shown while the item has been loading for a few seconds when it should play,
+ * or after a playback error; a tap starts it again from the same place (a second tap tries another source).
+ */
+@Composable
+private fun androidx.compose.foundation.layout.RowScope.StalowRefreshTile(modifier: Modifier = Modifier) {
+    val playerConnection = LocalPlayerConnection.current ?: return
+    val state by playerConnection.playbackState.collectAsState()
+    val error by playerConnection.error.collectAsState()
+    var stuck by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
+    androidx.compose.runtime.LaunchedEffect(state, error) {
+        stuck = false
+        if (error != null) { stuck = true; return@LaunchedEffect }
+        if (state == androidx.media3.common.Player.STATE_BUFFERING || state == androidx.media3.common.Player.STATE_IDLE) {
+            kotlinx.coroutines.delay(3_000)
+            stuck = playerConnection.player.playWhenReady
+        }
+    }
+    if (!stuck) return
+    StalowActionTile(
+        icon = R.drawable.replay,
+        label = stringResource(R.string.stalow_refresh),
+        onClick = { playerConnection.refresh() },
         modifier = modifier,
     )
 }
