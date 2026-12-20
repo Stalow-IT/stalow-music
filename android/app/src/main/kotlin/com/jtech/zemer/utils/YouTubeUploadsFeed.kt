@@ -87,7 +87,7 @@ object YouTubeUploadsFeed {
                 title = unescape(tag(e, "media:title") ?: tag(e, "title").orEmpty()),
                 channelId = channelId,
                 channelName = name,
-                published = tag(e, "published")?.let { runCatching { Instant.parse(it) }.getOrNull() },
+                published = tag(e, "published")?.let { runCatching { java.time.OffsetDateTime.parse(it).toInstant() }.getOrNull() },
                 thumbnail = attr(e, "media:thumbnail", "url") ?: "https://i.ytimg.com/vi/$id/hqdefault.jpg",
                 isShort = "/shorts/" in link,
             )
