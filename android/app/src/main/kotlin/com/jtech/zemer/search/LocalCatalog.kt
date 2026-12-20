@@ -165,8 +165,10 @@ class LocalCatalog(private val database: MusicDatabase) {
      * the channel vouches for its own uploads and playlists, so those pass; anything else on the page still
      * needs an approved artist. Null for a channel that is not approved.
      */
-    suspend fun channel(id: String): ArtistPage? {
-        if (!approvedChannelPasses(listOf(id), config)) return null
+    suspend fun channel(id: String): ArtistPage? = coroutineScope {
+        if (!approvedChannelPasses(listOf(id), config)) return@coroutineScope null
+        // Stalow: the channel's own upload feed, read alongside; it has new episodes hours before YouTube Music.
+        val uploads = async { com.jtech.zemer.utils.YouTubeUploadsFeed.latest(id) }
         val page = YouTube.artist(id).getOrElse { throw it.asIo("channel") }
         // Podcast channels: "Latest episodes" and "Podcasts" (shows), which the artist page reader skips.
         val podcastSections = YouTube.channelPodcastSections(id, page.artist.title).getOrNull().orEmpty()
@@ -176,7 +178,34 @@ class LocalCatalog(private val database: MusicDatabase) {
             val items = section.items.filterWhitelisted(database, config, fallbackArtistId = id)
             if (items.isEmpty()) null else section.copy(items = items)
         }
-        return page.copy(sections = sections)
+        page.copy(sections = withNewUploads(sections, uploads.await()))
+    }
+
+    /**
+     * Puts the channel's uploads that YouTube Music does not list yet at the top of the page's first episode (or
+     * video) section, looking like the items already there.
+     */
+    private fun withNewUploads(
+        sections: List<com.metrolist.innertube.pages.ArtistSection>,
+        uploads: List<com.jtech.zemer.utils.YouTubeUploadsFeed.Upload>,
+    ): List<com.metrolist.innertube.pages.ArtistSection> {
+        if (uploads.isEmpty()) return sections
+        val known = sections.flatMap { s -> s.items.map { it.id } }.toSet()
+        val newer = com.jtech.zemer.utils.YouTubeUploadsFeed.newerThanKnown(uploads, known)
+        if (newer.isEmpty()) return sections
+        val target = sections.indexOfFirst { s -> s.items.any { it is com.metrolist.innertube.models.EpisodeItem } }
+            .takeIf { it >= 0 } ?: sections.indexOfFirst { s -> s.items.any { it is SongItem } }
+        if (target < 0) return sections
+        val section = sections[target]
+        val sample = section.items.firstOrNull { it is com.metrolist.innertube.models.EpisodeItem || it is SongItem }
+        val added: List<YTItem> = newer.map { u ->
+            when (sample) {
+                is com.metrolist.innertube.models.EpisodeItem -> u.asEpisode()
+                is SongItem -> u.asEpisode().asSongItem().copy(isEpisode = sample.isEpisode, isVideo = sample.isVideo)
+                else -> u.asEpisode()
+            }
+        }
+        return sections.toMutableList().also { it[target] = section.copy(items = added + section.items) }
     }
 
     /**

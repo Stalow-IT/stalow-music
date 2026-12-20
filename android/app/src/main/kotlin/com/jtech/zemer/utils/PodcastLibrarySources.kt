@@ -8,6 +8,8 @@ import com.metrolist.innertube.models.SongItem
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 
 /**
  * The ONE place the podcast-library data sources (subscription scope + podcast whitelist filter) live,
@@ -54,10 +56,28 @@ object PodcastLibrarySources {
         // the subscribed-ids scoping below keeps kid episodes out for everyone NOT subscribed.
         val kid = runCatching { repository.podcastsNewEpisodes(NEW_EPISODES_FETCH, options.copy(kidZone = true)) }
             .getOrNull().orEmpty()
+        // Stalow: the original app's server fed this row; without it, the subscribed shows' channels' own upload
+        // feeds do (newest uploads from the last two weeks). A channel with exactly one subscribed show files its
+        // uploads under that show; otherwise under the channel.
+        val subscribed = database.subscribedPodcasts().first()
+            .filter { subscribedPodcastAllowed(it.channelId, filters) && it.channelId != null }
+        val fromFeeds = kotlinx.coroutines.coroutineScope {
+            subscribed.groupBy { it.channelId!! }.map { (channelId, shows) ->
+                async {
+                    val show = shows.singleOrNull()?.let { com.metrolist.innertube.models.Album(name = it.title, id = it.id) }
+                    val since = java.time.Instant.now().minusSeconds(14 * 86_400L)
+                    YouTubeUploadsFeed.latest(channelId)
+                        .filter { it.published?.isAfter(since) == true }
+                        .map { it.asEpisode(show) }
+                }
+            }.awaitAll().flatten()
+        }
         return (normal + kid)
             .filter { it.podcast?.id in subscribedIds }
+            .plus(fromFeeds)
             .distinctBy { it.id }
             .sortedByDescending { it.publishDateText ?: "" }
+            .take(NEW_EPISODES_FETCH)
             .map { it.asSongItem() }
     }
 
