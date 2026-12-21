@@ -66,7 +66,7 @@ fun StalowPlayerActionRow(
             StalowBookmarkButton(mediaMetadata, Modifier.weight(1f))
         }
         StalowWatchVideoTile(Modifier.weight(1f))
-        StalowRefreshTile(Modifier.weight(1f))
+        StalowRefreshTile(alwaysShown = bookmarkable, modifier = Modifier.weight(1f))
         if (mediaMetadata != null && !mediaMetadata.isEpisode) {
             StalowDownloadButton(mediaMetadata, Modifier.weight(1f))
         }
@@ -203,15 +203,23 @@ private fun androidx.compose.foundation.layout.RowScope.StalowWatchVideoTile(mod
 }
 
 /**
- * Stalow: Refresh, for a stuck item. Shown while the item has been loading for a few seconds when it should play,
- * or after a playback error; a tap starts it again from the same place (a second tap tries another source).
+ * Stalow: Refresh, for a stuck item. Always there for podcasts and long items (a report: it was missing when needed);
+ * for songs, while the item has been loading for a few seconds when it should play, or after a playback error. A tap
+ * starts it again from the same place (a second tap tries another source), says so, and shows "Refreshing…" until
+ * it plays again.
  */
 @Composable
-private fun androidx.compose.foundation.layout.RowScope.StalowRefreshTile(modifier: Modifier = Modifier) {
+private fun androidx.compose.foundation.layout.RowScope.StalowRefreshTile(
+    alwaysShown: Boolean,
+    modifier: Modifier = Modifier,
+) {
     val playerConnection = LocalPlayerConnection.current ?: return
+    val context = androidx.compose.ui.platform.LocalContext.current
     val state by playerConnection.playbackState.collectAsState()
     val error by playerConnection.error.collectAsState()
+    val isPlaying by playerConnection.isPlaying.collectAsState()
     var stuck by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
+    var refreshingSince by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(0L) }
     androidx.compose.runtime.LaunchedEffect(state, error) {
         stuck = false
         if (error != null) { stuck = true; return@LaunchedEffect }
@@ -220,11 +228,35 @@ private fun androidx.compose.foundation.layout.RowScope.StalowRefreshTile(modifi
             stuck = playerConnection.player.playWhenReady
         }
     }
-    if (!stuck) return
+    // "Refreshing…" until the item plays again, for at most 20 s.
+    androidx.compose.runtime.LaunchedEffect(refreshingSince) {
+        if (refreshingSince != 0L) { kotlinx.coroutines.delay(20_000); refreshingSince = 0L }
+    }
+    androidx.compose.runtime.LaunchedEffect(isPlaying, state) {
+        if (refreshingSince != 0L && isPlaying && state == androidx.media3.common.Player.STATE_READY &&
+            android.os.SystemClock.elapsedRealtime() - refreshingSince > 1_500
+        ) refreshingSince = 0L
+    }
+    val refreshing = refreshingSince != 0L
+    if (!alwaysShown && !stuck && !refreshing) return
     StalowActionTile(
         icon = R.drawable.replay,
-        label = stringResource(R.string.stalow_refresh),
-        onClick = { playerConnection.refresh() },
+        label = stringResource(if (refreshing) R.string.stalow_refreshing else R.string.stalow_refresh),
+        onClick = {
+            val message = when (playerConnection.refresh()) {
+                com.jtech.zemer.playback.MusicService.RefreshResult.REFRESHED -> R.string.stalow_refresh_started
+                com.jtech.zemer.playback.MusicService.RefreshResult.OTHER_SOURCE -> R.string.stalow_refresh_other_source
+                com.jtech.zemer.playback.MusicService.RefreshResult.BUSY -> R.string.stalow_refresh_busy
+                com.jtech.zemer.playback.MusicService.RefreshResult.NOTHING -> null
+            }
+            if (message != null) {
+                android.widget.Toast.makeText(context, message, android.widget.Toast.LENGTH_SHORT).show()
+                refreshingSince = android.os.SystemClock.elapsedRealtime()
+            }
+        },
         modifier = modifier,
+        content = if (refreshing) {
+            { androidx.compose.material3.CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(20.dp)) }
+        } else null,
     )
 }

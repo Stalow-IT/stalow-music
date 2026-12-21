@@ -238,6 +238,10 @@ object YTPlayerUtils {
         // resolution when the normal one is slow: a report showed 77 s to start a bookmark right after app start,
         // while the web clients' cipher/token machinery warmed up.
         directOnly: Boolean = false,
+        // Stalow: the audio format whose bytes this item already has saved. A report: a fresh link halfway through a
+        // podcast (mobile data, Auto quality) picked the low format while the saved bytes were the high one; the
+        // mix ended in "416" and then a stop. Kept when the source offers it.
+        preferAudioItag: Int? = null,
     ): Result<PlaybackData> = runCatching {
         val mainClient = if (directOnly) {
             STREAM_FALLBACK_CLIENTS.firstOrNull { !clientNeedsNTransform(it) }
@@ -249,7 +253,7 @@ object YTPlayerUtils {
             MAIN_CLIENT
         }
         val fallbackClients = STREAM_FALLBACK_CLIENTS
-            .filter { it.clientName != mainClient.clientName && (!directOnly || !clientNeedsNTransform(it)) }
+            .filter { it !== mainClient && (!directOnly || !clientNeedsNTransform(it)) }
             .toTypedArray()
 
         Timber.tag(TAG).d( "=== Stream resolution START for videoId=$videoId ===")
@@ -322,7 +326,8 @@ object YTPlayerUtils {
                 client = mainClient
                 streamPlayerResponse = mainPlayerResponse
                 Timber.tag(TAG).d( "--- Trying streams from main client: ${client.clientName} ---")
-                if (client.clientName in slowClients[videoId].orEmpty() && fallbackClients.isNotEmpty()) {
+                // The direct race never falls back to a refused source: the normal resolution is still running.
+                if (client.clientName in slowClients[videoId].orEmpty() && (directOnly || fallbackClients.isNotEmpty())) {
                     Timber.tag(TAG).d("Skipping main ${client.clientName} - its stream for this video crawled")
                     continue
                 }
@@ -330,7 +335,7 @@ object YTPlayerUtils {
                 // after main client use fallback clients
                 client = fallbackClients[clientIndex]
                 Timber.tag(TAG).d( "--- Trying fallback client ${clientIndex + 1}/${fallbackClients.size}: ${client.clientName} ---")
-                if (client.clientName in slowClients[videoId].orEmpty() && clientIndex < fallbackClients.size - 1) {
+                if (client.clientName in slowClients[videoId].orEmpty() && (directOnly || clientIndex < fallbackClients.size - 1)) {
                     Timber.tag(TAG).d("Skipping ${client.clientName} - its stream for this video crawled")
                     continue
                 }
@@ -388,6 +393,7 @@ object YTPlayerUtils {
                         videoQualityTarget,
                         excludeAudioItags = if (preferVideo || forDownload) emptySet() else slowAudioItags[videoId].orEmpty(),
                         audioFromProgressive = !preferVideo && !forDownload && videoId in audioFromProgressive,
+                        preferAudioItag = if (preferVideo || forDownload) null else preferAudioItag,
                     )
 
                 if (format == null) {
@@ -431,7 +437,9 @@ object YTPlayerUtils {
                     continue
                 }
 
-                if (clientIndex == fallbackClients.size - 1) {
+                // Stalow: the direct race always checks its link (a report: an unchecked VISIONOS link that YouTube
+                // refused won the race twenty times in a row and cancelled the normal resolution each time).
+                if (!directOnly && clientIndex == fallbackClients.size - 1) {
                     Timber.tag(TAG).d( "Last fallback — skipping validation: ${client.clientName}")
                     successClient = client.clientName
                     successClientObj = client
@@ -662,6 +670,7 @@ object YTPlayerUtils {
         videoQualityTarget: String? = null,
         excludeAudioItags: Set<Int> = emptySet(),
         audioFromProgressive: Boolean = false,
+        preferAudioItag: Int? = null,
     ): PlayerResponse.StreamingData.Format? {
         if (audioFromProgressive) {
             // The smallest combined mp4 (usually 360p, itag 18): its sound plays like any audio file.
@@ -730,6 +739,9 @@ object YTPlayerUtils {
                 if (allowWebm) formats
                 else formats.filter { !it.mimeType.startsWith("audio/webm") }.ifEmpty { formats }
             }
+
+        audioFormats?.firstOrNull { preferAudioItag != null && it.itag == preferAudioItag && it.itag !in excludeAudioItags }
+            ?.let { return it }
 
         val audioFormat = audioFormats?.maxByOrNull {
             it.bitrate * when (audioQuality) {

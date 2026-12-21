@@ -2406,9 +2406,12 @@ class MusicService :
      * place with a fresh link and none of its saved bytes; a second press within two minutes moves it to the next
      * source (the same steps as a crawling stream: another format, then the video file).
      */
-    fun refreshCurrent() {
-        val id = player.currentMediaItem?.mediaId ?: return
+    fun refreshCurrent(): RefreshResult {
+        val id = player.currentMediaItem?.mediaId ?: return RefreshResult.NOTHING
         val now = android.os.SystemClock.elapsedRealtime()
+        // Stalow: a report showed four taps within 1.5 s (no sign anything happened), each one starting the next-source
+        // step over. Taps within a few seconds of the last one now only say it is already on it.
+        if (id == lastRefreshId && now - lastRefreshAt < REFRESH_DEBOUNCE_MS) return RefreshResult.BUSY
         val again = id == lastRefreshId && now - lastRefreshAt < 2 * 60_000L
         lastRefreshId = id
         lastRefreshAt = now
@@ -2416,21 +2419,26 @@ class MusicService :
         val position = player.currentPosition
         PlaybackReport.add("refresh pressed for $id at ${position / 1000}s" + if (again) " (again: next source)" else "")
         if (again && playbackSourceIsLocal[id] != true && relayModeNow != true) {
-            if (moveToVideoFile(id, "Refresh pressed again")) { player.play(); return }
+            if (moveToVideoFile(id, "Refresh pressed again")) { player.play(); return RefreshResult.OTHER_SOURCE }
             slowRecoveries.remove(id)
+            streamClientById[id]?.let { YTPlayerUtils.markSlowClient(id, it) }
             recoverSlowStream(id)
             player.play()
-            return
+            return RefreshResult.OTHER_SOURCE
         }
         if (playbackSourceIsLocal[id] != true) {
             DownloadUtil.invalidateUrl(id)
             runCatching { playerCache.removeResource(id) }
         }
+        refusals.remove(id)
         player.stop()
         player.seekTo(player.currentMediaItemIndex, position)
         player.prepare()
         player.play()
+        return RefreshResult.REFRESHED
     }
+
+    enum class RefreshResult { REFRESHED, OTHER_SOURCE, BUSY, NOTHING }
 
     private fun recoverSlowStream(mediaId: String) {
         val now = android.os.SystemClock.elapsedRealtime()
@@ -2512,7 +2520,11 @@ class MusicService :
         if (mediaId != null) {
             // If this was a WEB_REMIX stream that 403d on GET, mark it so the next
             // resolution skips WEB_REMIX and falls through to the fallback-client chain.
-            YTPlayerUtils.markWebRemixFailed(mediaId)
+            // Stalow: a link from another source marks THAT source instead (a report: VISIONOS refused every link for
+            // an hour while each refusal blamed WEB_REMIX, so the next lookup went straight back to VISIONOS).
+            val refusedClient = streamClientById[mediaId]
+            if (refusedClient == null || refusedClient == "WEB_REMIX") YTPlayerUtils.markWebRemixFailed(mediaId)
+            else YTPlayerUtils.markSlowClient(mediaId, refusedClient)
             // Clear the cached URL so it will be refreshed on next request
             DownloadUtil.invalidateUrl(mediaId)
             Timber.d("Cleared cached URL for $mediaId, marked WEB_REMIX as failed")
@@ -2689,7 +2701,7 @@ class MusicService :
                     return@Factory cachedChunk(dataSpec)
                 }
                 songUrlCache[mediaId]?.takeIf { it.second > System.currentTimeMillis() }?.let {
-                    return@Factory dataSpec.withUri(stampCpn(it.first, mediaId).toUri())
+                    return@Factory cachedChunk(dataSpec.withUri(stampCpn(it.first, mediaId).toUri()))
                 }
                 // The shared metered-aware cap (one policy with muxed downloads — VideoRendition).
                 // Governs only the AUTOMATIC pick: an explicit rung is the user's own choice.
@@ -2745,7 +2757,7 @@ class MusicService :
                     return@Factory cachedChunk(dataSpec)
                 }
                 songUrlCache[mediaId]?.takeIf { it.second > System.currentTimeMillis() }?.let {
-                    return@Factory dataSpec.withUri(stampCpn(it.first, mediaId).toUri())
+                    return@Factory cachedChunk(dataSpec.withUri(stampCpn(it.first, mediaId).toUri()))
                 }
                 val mergeAudio = runBlocking(Dispatchers.IO) {
                     YTPlayerUtils.playerResponseForPlayback(
@@ -2799,10 +2811,21 @@ class MusicService :
                 return@Factory if (inDownloadCache) dataSpec else cachedChunk(dataSpec)
             }
 
+            // Stalow: a known link is read in the same 512 KB pieces as a fresh one. Unbounded, YouTube cut the read off
+            // after about 1.5 MB, and the player then took that as the end of the file (a report: video failed at 2 MB
+            // every time, with an EOFException or "position out of range", and went back to audio).
             songUrlCache[mediaId]?.takeIf { it.second > System.currentTimeMillis() }?.let {
                 scope.launch(Dispatchers.IO) { recoverSong(mediaId) }
-                return@Factory dataSpec.withUri(stampCpn(it.first, mediaId).toUri())
+                return@Factory cachedChunk(dataSpec.withUri(stampCpn(it.first, mediaId).toUri()))
             }
+
+            // The format whose bytes are saved for this item, so a fresh link keeps it (see preferAudioItag).
+            // After an app restart the last format comes from the formats table.
+            val savedItag = if (runCatching { playerCache.getCachedBytes(mediaId, 0, Long.MAX_VALUE) > 0 }.getOrDefault(false)) {
+                streamItagById[mediaId] ?: runCatching {
+                    runBlocking(Dispatchers.IO) { database.format(mediaId).first()?.itag }
+                }.getOrNull()
+            } else null
 
             val currentAuthCookie = YouTube.cookie
             val isLoggedIn = currentAuthCookie.cookieHasSession()
@@ -2816,6 +2839,7 @@ class MusicService :
                         mediaId,
                         audioQuality = audioQuality,
                         connectivityManager = connectivityManager,
+                        preferAudioItag = savedItag,
                     )
                 }
                 kotlinx.coroutines.withTimeoutOrNull(SLOW_RESOLVE_MS) { normal.await() }?.let { return@runBlocking it }
@@ -2826,6 +2850,7 @@ class MusicService :
                         audioQuality = audioQuality,
                         connectivityManager = connectivityManager,
                         directOnly = true,
+                        preferAudioItag = savedItag,
                     )
                 }
                 val (first, other) = kotlinx.coroutines.selects.select {
@@ -2917,6 +2942,24 @@ class MusicService :
                 scope.launch(Dispatchers.IO) { recoverSong(mediaId, nonNullPlayback) }
 
                 val streamUrl = nonNullPlayback.streamUrl
+
+                // Stalow: the saved bytes are from another format than this link (the source no longer offers it).
+                // Reading on would take the new file's bytes at the old file's places: drop the saved bytes and start
+                // the item again where it is, so the new file is read from its own start.
+                if (savedItag != null && savedItag != format.itag) {
+                    PlaybackReport.add("stream for $mediaId changed format (itag $savedItag to ${format.itag}): starting it again from the same place")
+                    runCatching { playerCache.removeResource(mediaId) }
+                    if (dataSpec.position > 0) {
+                        scope.launch(Dispatchers.Main) {
+                            if (player.currentMediaItem?.mediaId != mediaId) return@launch
+                            val position = player.currentPosition
+                            player.stop()
+                            player.seekTo(player.currentMediaItemIndex, position)
+                            player.prepare()
+                        }
+                        throw java.io.IOException("stream format changed for $mediaId")
+                    }
+                }
 
                 songUrlCache[mediaId] =
                     streamUrl to System.currentTimeMillis() + (nonNullPlayback.streamExpiresInSeconds * 1000L)
@@ -3860,6 +3903,7 @@ class MusicService :
         const val SLOW_TRIES_RESET_MS = 5 * 60_000L
         /** After this, a second resolution from the direct sources runs alongside a slow normal one. */
         const val SLOW_RESOLVE_MS = 6_000L
+        const val REFRESH_DEBOUNCE_MS = 4_000L
         // How long after a video→audio revert a player error is treated as the revert's own transient
         // re-prepare failure (recover via URL refresh) rather than a normal unrecoverable error.
         private const val REVERT_RECOVERY_WINDOW_MS = 6_000L

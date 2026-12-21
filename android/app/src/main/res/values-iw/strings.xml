@@ -309,6 +309,10 @@
     <string name="stalow_seek_forward_10">10 שניות קדימה</string>
     <string name="stalow_most_played">הכי מושמעים</string>
     <string name="stalow_refresh">רענון</string>
+    <string name="stalow_refreshing">מרענן…</string>
+    <string name="stalow_refresh_started">מרענן: מתחיל שוב מאותו מקום</string>
+    <string name="stalow_refresh_other_source">מנסה מקור אחר…</string>
+    <string name="stalow_refresh_busy">כבר מרענן, רגע אחד</string>
     <string name="stalow_playback_report">דוח השמעה</string>
     <string name="stalow_playback_report_desc">כשהשמע נקטע, שתפו מה קרה בהשמעה</string>
     <string name="stalow_playback_report_explain">אם שיר, פודקאסט או סרטון נעצר, נקטע לסירוגין או מתחלף לאט, שתפו את הדוח הזה מיד אחרי שזה קורה. הוא מפרט מה ההשמעה עשתה בדקות האחרונות (טעינה, עצירות, שגיאות, מהירות חיבור, הורדות), בלי קישורים או פרטים אישיים. שום דבר לא נשלח אם לא תשתפו.</string>
