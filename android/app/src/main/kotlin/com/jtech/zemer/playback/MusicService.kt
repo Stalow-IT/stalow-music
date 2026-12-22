@@ -2558,11 +2558,15 @@ class MusicService :
                     .setUpstreamDataSourceFactory(
                         DefaultDataSource.Factory(
                             this,
-                            OkHttpDataSource.Factory(
-                            OkHttpClient
-                                .Builder()
-                                .dns(ResilientDns())
-                                .build(),
+                            // Stalow: a response YouTube ends early is continued, so the cache never takes it for
+                            // the end of the file (see ResumingDataSource).
+                            ResumingDataSource.Factory(
+                                OkHttpDataSource.Factory(
+                                    OkHttpClient
+                                        .Builder()
+                                        .dns(ResilientDns())
+                                        .build(),
+                                ),
                             ),
                         ),
                     ),

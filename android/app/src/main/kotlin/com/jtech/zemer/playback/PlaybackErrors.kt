@@ -32,7 +32,14 @@ object PlaybackErrors {
      * HTTP 416: a range at or past the end of the resource, i.e. cached spans or a resume position that no longer
      * match the stream (a re-resolved URL for another format/size). Fixed the same way as corrupt bytes.
      */
-    fun isStaleRange(error: Throwable): Boolean = httpStatus(error) == 416
+    fun isStaleRange(error: Throwable): Boolean = httpStatus(error) == 416 ||
+        // Stalow: a saved file length shorter than the file (an early-ended response recorded as the end).
+        generateSequence(error) { it.cause }.take(MAX_CAUSES).any {
+            (it is androidx.media3.common.PlaybackException &&
+                it.errorCode == androidx.media3.common.PlaybackException.ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE) ||
+                (it is androidx.media3.datasource.DataSourceException &&
+                    it.reason == androidx.media3.common.PlaybackException.ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE)
+        }
 
     private const val MAX_CAUSES = 10
 }
