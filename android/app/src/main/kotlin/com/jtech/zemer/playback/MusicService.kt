@@ -2674,15 +2674,33 @@ class MusicService :
      * ("Malformed URL" for video, which ended video mode; "FileNotFoundException" for audio). Bounded, the
      * player's next read comes back through the resolver, which finds the real stream address.
      */
-    private fun cachedChunk(dataSpec: DataSpec): DataSpec =
+    private fun cachedChunk(dataSpec: DataSpec, chunk: Long = CHUNK_LENGTH): DataSpec =
         dataSpec.subrange(
             dataSpec.uriPositionOffset,
-            if (dataSpec.length >= 0) minOf(dataSpec.length, CHUNK_LENGTH) else CHUNK_LENGTH,
+            if (dataSpec.length >= 0) minOf(dataSpec.length, chunk) else chunk,
         )
+
+    // Stalow: the last piece asked for each key (where it started, how long it was).
+    private val lastChunk = java.util.concurrent.ConcurrentHashMap<String, Pair<Long, Long>>()
+
+    /**
+     * How long a piece to read for [dataSpec]. Normally CHUNK_LENGTH; when the player asks for the same start again,
+     * eight times the last piece (up to MAX_CHUNK_LENGTH). A long item's video file starts with a table of contents
+     * of several MB that the player must read in one go: each 512 KB piece ended inside it, the player started the
+     * table again, and after four tries video gave up at 2 MB (a report, every time, on long podcasts).
+     */
+    private fun chunkLengthFor(dataSpec: DataSpec): Long {
+        val key = dataSpec.key ?: return CHUNK_LENGTH
+        val prior = lastChunk[key]
+        val length = if (prior != null && prior.first == dataSpec.position) minOf(prior.second * 8, MAX_CHUNK_LENGTH) else CHUNK_LENGTH
+        lastChunk[key] = dataSpec.position to length
+        return length
+    }
 
     private fun createDataSourceFactory(): DataSource.Factory {
         return ResolvingDataSource.Factory(createCacheDataSource()) { dataSpec ->
             val mediaId = dataSpec.key ?: error("No media id")
+            val chunk = chunkLengthFor(dataSpec)
 
             // Video-mode rendition: a `video:<id>` key resolves its video stream via the same
             // YTPlayerUtils path as audio (preferVideo=true), bypassing all the audio-only machinery —
@@ -2697,11 +2715,11 @@ class MusicService :
                 // switch can never mix containers in one resource (the corruption class the
                 // position-0 purge exists for). Plain `video:<id>` stays the automatic pick.
                 val renditionItag = VideoRendition.renditionItag(mediaId)
-                if (playerCache.isCached(mediaId, dataSpec.position, CHUNK_LENGTH)) {
-                    return@Factory cachedChunk(dataSpec)
+                if (playerCache.isCached(mediaId, dataSpec.position, chunk)) {
+                    return@Factory cachedChunk(dataSpec, chunk)
                 }
                 songUrlCache[mediaId]?.takeIf { it.second > System.currentTimeMillis() }?.let {
-                    return@Factory cachedChunk(dataSpec.withUri(stampCpn(it.first, mediaId).toUri()))
+                    return@Factory cachedChunk(dataSpec.withUri(stampCpn(it.first, mediaId).toUri()), chunk)
                 }
                 // The shared metered-aware cap (one policy with muxed downloads — VideoRendition).
                 // Governs only the AUTOMATIC pick: an explicit rung is the user's own choice.
@@ -2743,7 +2761,7 @@ class MusicService :
                 // One resolution seeds EVERY rung's URL + the merge-audio partner, so a quality
                 // switch (and the adaptive rung's audio track) never pays another round-trip.
                 seedVideoUrlCaches(renditionId, nonNullVideo)
-                return@Factory dataSpec.withUri(stampCpn(videoUrl, mediaId).toUri()).subrange(dataSpec.uriPositionOffset, CHUNK_LENGTH)
+                return@Factory cachedChunk(dataSpec.withUri(stampCpn(videoUrl, mediaId).toUri()), chunk)
             }
 
             // The audio half of an adaptive (video-only) quality rung — the MergingMediaSource's
@@ -2753,11 +2771,11 @@ class MusicService :
             // Tracker, recoverSong) — the ordinary audio path already owns those for this id.
             if (VideoRendition.isMergeAudioKey(mediaId)) {
                 val audioId = mediaId.removePrefix("videoaudio:")
-                if (playerCache.isCached(mediaId, dataSpec.position, CHUNK_LENGTH)) {
-                    return@Factory cachedChunk(dataSpec)
+                if (playerCache.isCached(mediaId, dataSpec.position, chunk)) {
+                    return@Factory cachedChunk(dataSpec, chunk)
                 }
                 songUrlCache[mediaId]?.takeIf { it.second > System.currentTimeMillis() }?.let {
-                    return@Factory cachedChunk(dataSpec.withUri(stampCpn(it.first, mediaId).toUri()))
+                    return@Factory cachedChunk(dataSpec.withUri(stampCpn(it.first, mediaId).toUri()), chunk)
                 }
                 val mergeAudio = runBlocking(Dispatchers.IO) {
                     YTPlayerUtils.playerResponseForPlayback(
@@ -2786,7 +2804,7 @@ class MusicService :
                 }
                 songUrlCache[mediaId] =
                     nonNullAudio.streamUrl to System.currentTimeMillis() + (nonNullAudio.streamExpiresInSeconds * 1000L)
-                return@Factory dataSpec.withUri(stampCpn(nonNullAudio.streamUrl, mediaId).toUri()).subrange(dataSpec.uriPositionOffset, CHUNK_LENGTH)
+                return@Factory cachedChunk(dataSpec.withUri(stampCpn(nonNullAudio.streamUrl, mediaId).toUri()), chunk)
             }
 
             // Downloaded local file? Decide once at position 0 and honor it later; self-repair a stale
@@ -2800,7 +2818,7 @@ class MusicService :
                 dataSpec.position,
                 if (dataSpec.length >= 0) dataSpec.length else 1
             )
-            if (inDownloadCache || playerCache.isCached(mediaId, dataSpec.position, CHUNK_LENGTH)) {
+            if (inDownloadCache || playerCache.isCached(mediaId, dataSpec.position, chunk)) {
                 // Cached playback skips the stream resolution that records musicVideoType, so kick the
                 // on-demand probe NOW (deduped, one light call per unknown id per session) — the
                 // Song/Video toggle is then already decided by the time the player is expanded,
@@ -2808,7 +2826,7 @@ class MusicService :
                 // the fallback for items that start mid-span).
                 videoModeController.requestVideoAvailability(mediaId)
                 scope.launch(Dispatchers.IO) { recoverSong(mediaId) }
-                return@Factory if (inDownloadCache) dataSpec else cachedChunk(dataSpec)
+                return@Factory if (inDownloadCache) dataSpec else cachedChunk(dataSpec, chunk)
             }
 
             // Stalow: a known link is read in the same 512 KB pieces as a fresh one. Unbounded, YouTube cut the read off
@@ -2816,7 +2834,7 @@ class MusicService :
             // every time, with an EOFException or "position out of range", and went back to audio).
             songUrlCache[mediaId]?.takeIf { it.second > System.currentTimeMillis() }?.let {
                 scope.launch(Dispatchers.IO) { recoverSong(mediaId) }
-                return@Factory cachedChunk(dataSpec.withUri(stampCpn(it.first, mediaId).toUri()))
+                return@Factory cachedChunk(dataSpec.withUri(stampCpn(it.first, mediaId).toUri()), chunk)
             }
 
             // The format whose bytes are saved for this item, so a fresh link keeps it (see preferAudioItag).
@@ -2966,7 +2984,7 @@ class MusicService :
                 // Keep the cast-MIME cache coherent with the URL cache it's written alongside, so a song
                 // played locally first then cast carries its real container (not the "audio/mp4" default).
                 songMimeCache[mediaId] = format.mimeType.split(";")[0]
-                return@Factory dataSpec.withUri(stampCpn(streamUrl, mediaId).toUri()).subrange(dataSpec.uriPositionOffset, CHUNK_LENGTH)
+                return@Factory cachedChunk(dataSpec.withUri(stampCpn(streamUrl, mediaId).toUri()), chunk)
             }
         }
     }
@@ -3899,6 +3917,7 @@ class MusicService :
         // on the telemetry `play` event (mirrors ShowMediaInfo's isWebStream set).
         val WEB_STREAM_CLIENTS = setOf("WEB_REMIX", "WEB_CREATOR", "TVHTML5", "TVHTML5_SIMPLY", "MWEB", "WEB")
         const val CHUNK_LENGTH = 512 * 1024L
+        const val MAX_CHUNK_LENGTH = 32 * 1024 * 1024L
         /** After this, an item whose stream crawls may try other sources again (see recoverSlowStream). */
         const val SLOW_TRIES_RESET_MS = 5 * 60_000L
         /** After this, a second resolution from the direct sources runs alongside a slow normal one. */
