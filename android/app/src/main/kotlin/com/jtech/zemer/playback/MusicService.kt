@@ -1758,8 +1758,31 @@ class MusicService :
     /** Drops the cached bytes of a video rendition key (after a video error, so a retry starts clean). */
     fun dropCachedBytes(key: String) {
         runCatching { playerCache.removeResource(key) }
+        forgetCachedLength(key)
         videoKeyItagCache.remove(key)
     }
+
+    /**
+     * Stalow: the player cache keeps a file's length apart from its bytes, and dropping the bytes does not always drop
+     * it. A wrong length saved by an older version (an early-ended response taken as the end of the file) stayed, so
+     * every video attempt for that podcast failed in 1 ms at the same place with "position out of range", however
+     * often its bytes were cleared (a report, three versions in a row). A fresh link sets it right: the length the
+     * link reports, or none when the link does not say.
+     */
+    private fun setCachedLength(key: String, contentLength: Long?) {
+        runCatching {
+            val saved = androidx.media3.datasource.cache.ContentMetadata.getContentLength(playerCache.getContentMetadata(key))
+            val known = contentLength?.takeIf { it > 0 }
+            if (saved == C.LENGTH_UNSET.toLong() || saved == known) return
+            val mutations = androidx.media3.datasource.cache.ContentMetadataMutations()
+            if (known != null) androidx.media3.datasource.cache.ContentMetadataMutations.setContentLength(mutations, known)
+            else mutations.remove(androidx.media3.datasource.cache.ContentMetadata.KEY_CONTENT_LENGTH)
+            playerCache.applyContentMetadataMutations(key, mutations)
+            PlaybackReport.add("saved length of $key was wrong (${saved / 1024} KB, the file is ${known?.let { "${it / 1024} KB" } ?: "of unknown size"}): corrected")
+        }
+    }
+
+    private fun forgetCachedLength(key: String) = setCachedLength(key, null)
 
     override fun onMediaItemTransition(
         mediaItem: MediaItem?,
@@ -2806,6 +2829,7 @@ class MusicService :
                 if (previousAudioItag != nonNullAudio.format.itag) {
                     runCatching { playerCache.removeResource(mediaId) }
                 }
+                setCachedLength(mediaId, nonNullAudio.format.contentLength)
                 songUrlCache[mediaId] =
                     nonNullAudio.streamUrl to System.currentTimeMillis() + (nonNullAudio.streamExpiresInSeconds * 1000L)
                 return@Factory cachedChunk(dataSpec.withUri(stampCpn(nonNullAudio.streamUrl, mediaId).toUri()), chunk)
@@ -2983,6 +3007,7 @@ class MusicService :
                     }
                 }
 
+                if (format.itag == savedItag || savedItag == null) setCachedLength(mediaId, format.contentLength)
                 songUrlCache[mediaId] =
                     streamUrl to System.currentTimeMillis() + (nonNullPlayback.streamExpiresInSeconds * 1000L)
                 // Keep the cast-MIME cache coherent with the URL cache it's written alongside, so a song
@@ -3114,6 +3139,7 @@ class MusicService :
                 }
             }
         }
+        setCachedLength(plainKey, contentLength)
         songUrlCache[plainKey] = streamUrl to expiry
     }
 
