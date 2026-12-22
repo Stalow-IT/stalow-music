@@ -309,6 +309,10 @@
     <string name="stalow_seek_forward_10">10 שניות קדימה</string>
     <string name="stalow_most_played">הכי מושמעים</string>
     <string name="stalow_refresh">רענון</string>
+    <string name="stalow_fresh_start">התחלה מחדש</string>
+    <string name="stalow_fresh_start_desc">כשפריט לא מתנגן או שהווידאו לא עובד: מוחק את כל מה שנשמר לניגון, כמו התקנה חדשה</string>
+    <string name="stalow_fresh_start_confirm">מוחק את כל נתוני הניגון השמורים, הקישורים ובחירות המקורות, ומתחיל שוב את מה שמתנגן מאותו מקום. ההורדות, הספרייה, הסימניות ומקומות ההאזנה נשמרים.</string>
+    <string name="stalow_fresh_start_done">התחלה מחדש בוצעה</string>
     <string name="stalow_refreshing">מרענן…</string>
     <string name="stalow_refresh_started">מרענן: מתחיל שוב מאותו מקום</string>
     <string name="stalow_refresh_other_source">מנסה מקור אחר…</string>

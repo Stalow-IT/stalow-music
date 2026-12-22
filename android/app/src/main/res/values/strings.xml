@@ -534,6 +534,10 @@
     <string name="stalow_seek_forward_10">10 seconds forward</string>
     <string name="stalow_most_played">Most played</string>
     <string name="stalow_refresh">Refresh</string>
+    <string name="stalow_fresh_start">Fresh start</string>
+    <string name="stalow_fresh_start_desc">When an item will not play or show video: clears everything saved for playing, as if newly installed</string>
+    <string name="stalow_fresh_start_confirm">Clears all saved stream data, links and source choices, then starts what is playing again from the same place. Downloads, your library, bookmarks and listening places stay.</string>
+    <string name="stalow_fresh_start_done">Fresh start done</string>
     <string name="stalow_refreshing">Refreshing…</string>
     <string name="stalow_refresh_started">Refreshing: starting again from the same place</string>
     <string name="stalow_refresh_other_source">Trying another source…</string>

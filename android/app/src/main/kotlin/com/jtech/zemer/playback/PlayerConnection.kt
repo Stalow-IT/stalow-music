@@ -133,6 +133,8 @@ class PlayerConnection(
 
     /** Stalow: start a stuck item again (see MusicService.refreshCurrent). */
     fun refresh(): MusicService.RefreshResult = service.refreshCurrent()
+
+    fun freshStart() = service.freshStart()
     fun pauseAutoVideo(paused: Boolean) = service.videoModeController.pauseAutoVideo(paused)
     fun onAppBackground() = service.videoModeController.onAppBackground()
     fun onAppForeground() = service.videoModeController.onAppForeground()

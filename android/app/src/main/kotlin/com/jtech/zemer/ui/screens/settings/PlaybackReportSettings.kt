@@ -106,6 +106,31 @@ fun PlaybackReportSettings(
                         ).show()
                     },
                 )
+                val playerConnection = com.jtech.zemer.LocalPlayerConnection.current
+                var askFreshStart by remember { androidx.compose.runtime.mutableStateOf(false) }
+                PreferenceEntry(
+                    title = { Text(stringResource(R.string.stalow_fresh_start)) },
+                    description = stringResource(R.string.stalow_fresh_start_desc),
+                    icon = { Icon(painterResource(R.drawable.replay), null) },
+                    onClick = { askFreshStart = true },
+                )
+                if (askFreshStart) {
+                    androidx.compose.material3.AlertDialog(
+                        onDismissRequest = { askFreshStart = false },
+                        title = { Text(stringResource(R.string.stalow_fresh_start)) },
+                        text = { Text(stringResource(R.string.stalow_fresh_start_confirm)) },
+                        confirmButton = {
+                            androidx.compose.material3.TextButton(onClick = {
+                                askFreshStart = false
+                                playerConnection?.freshStart()
+                                android.widget.Toast.makeText(context, R.string.stalow_fresh_start_done, android.widget.Toast.LENGTH_LONG).show()
+                            }) { Text(stringResource(R.string.stalow_fresh_start)) }
+                        },
+                        dismissButton = {
+                            androidx.compose.material3.TextButton(onClick = { askFreshStart = false }) { Text(stringResource(android.R.string.cancel)) }
+                        },
+                    )
+                }
                 PreferenceEntry(
                     title = { Text(stringResource(R.string.stalow_playback_report_clear)) },
                     icon = { Icon(painterResource(R.drawable.history), null) },

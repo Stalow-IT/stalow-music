@@ -104,6 +104,15 @@ object YTPlayerUtils {
         webRemixFailedIds.clear()
     }
 
+    /** Stalow: Settings > Fresh start: every source and format choice made for an item is forgotten. */
+    fun forgetAllStreamChoices() {
+        webRemixFailedIds.clear()
+        slowClients.clear()
+        slowAudioItags.clear()
+        audioFromProgressive.clear()
+        progressiveFailed.clear()
+    }
+
     // Fire-and-forget scope for the cipher config self-heal triggered when a cipher client fails
     // stream validation during resolution. Only WEB_REMIX and the last fallback skip HEAD validation
     // (so a bad URL 403s on ExoPlayer and hits MusicService's handler); a validated client's bad URL

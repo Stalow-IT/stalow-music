@@ -1770,6 +1770,7 @@ class MusicService :
      * link reports, or none when the link does not say.
      */
     private fun setCachedLength(key: String, contentLength: Long?) {
+        rememberFileLength(key, contentLength)
         runCatching {
             val saved = androidx.media3.datasource.cache.ContentMetadata.getContentLength(playerCache.getContentMetadata(key))
             val known = contentLength?.takeIf { it > 0 }
@@ -1783,6 +1784,37 @@ class MusicService :
     }
 
     private fun forgetCachedLength(key: String) = setCachedLength(key, null)
+
+    // Stalow: each file's real size, from its links.
+    private val fileLengths = java.util.concurrent.ConcurrentHashMap<String, Long>()
+
+    private fun rememberFileLength(key: String, contentLength: Long?) {
+        if (contentLength != null && contentLength > 0) fileLengths[key] = contentLength
+    }
+
+    /**
+     * Stalow: right before each read, a saved length the read would run past is set right (the real size, when a
+     * link gave it) or dropped. A report (1.41): one podcast's video still failed in 1 ms after its start loaded,
+     * every try, even fresh: something set the saved length short during the attempt itself, and the cache refuses
+     * any read past it. Whatever sets it, the read now goes ahead; a file that really ends there answers so itself.
+     */
+    private fun guardCachedLength(key: String, position: Long) {
+        runCatching {
+            val saved = androidx.media3.datasource.cache.ContentMetadata.getContentLength(playerCache.getContentMetadata(key))
+            if (saved == C.LENGTH_UNSET.toLong()) return
+            val real = fileLengths[key]
+            if (real != null && saved == real) return
+            if (real == null && position < saved) return
+            val mutations = androidx.media3.datasource.cache.ContentMetadataMutations()
+            if (real != null) androidx.media3.datasource.cache.ContentMetadataMutations.setContentLength(mutations, real)
+            else mutations.remove(androidx.media3.datasource.cache.ContentMetadata.KEY_CONTENT_LENGTH)
+            playerCache.applyContentMetadataMutations(key, mutations)
+            PlaybackReport.add(
+                "saved length of $key was ${saved / 1024} KB, reading at ${position / 1024} KB" +
+                    (real?.let { ", the file is ${it / 1024} KB: corrected" } ?: ", file size unknown: dropped"),
+            )
+        }
+    }
 
     override fun onMediaItemTransition(
         mediaItem: MediaItem?,
@@ -2463,6 +2495,42 @@ class MusicService :
 
     enum class RefreshResult { REFRESHED, OTHER_SOURCE, BUSY, NOTHING }
 
+    /**
+     * Stalow: Settings > Fresh start. Everything the app keeps to play items is dropped, as if newly installed:
+     * all saved stream bytes and file lengths, every link, and every source and format choice made for an item
+     * (refused sources, the video file's sound). Downloads, the library, bookmarks and listening places stay. The
+     * item playing starts again where it was.
+     */
+    fun freshStart() {
+        // The player lets go of the item's saved bytes first; it starts again at the end.
+        val item = player.currentMediaItem
+        if (item != null && videoModeController.isVideoMode.value) videoModeController.revertToAudio()
+        val wasPlaying = player.playWhenReady
+        val position = player.currentPosition
+        if (item != null) player.stop()
+        val count = runCatching { playerCache.keys.size }.getOrDefault(0)
+        runCatching { playerCache.keys.toList().forEach { key -> runCatching { playerCache.removeResource(key) }; forgetCachedLength(key) } }
+        songUrlCache.clear()
+        songMimeCache.clear()
+        streamClientById.clear()
+        streamItagById.clear()
+        slowRecoveries.clear()
+        progressiveFailures.clear()
+        refusals.clear()
+        lastChunk.clear()
+        fileLengths.clear()
+        videoKeyItagCache.clear()
+        mergeAudioItagCache.clear()
+        YTPlayerUtils.forgetAllStreamChoices()
+        runCatching { progressiveAudioPrefs.edit().clear().apply() }
+        PlaybackReport.add("fresh start: $count saved items, every link and every source choice cleared")
+        if (item == null) return
+        player.seekTo(player.currentMediaItemIndex, position)
+        player.prepare()
+        player.playWhenReady = wasPlaying
+        Timber.d("Fresh start, ${item.mediaId} again at $position")
+    }
+
     private fun recoverSlowStream(mediaId: String) {
         val now = android.os.SystemClock.elapsedRealtime()
         val (tries, _) = slowRecoveries.compute(mediaId) { _, prior ->
@@ -2728,6 +2796,7 @@ class MusicService :
         return ResolvingDataSource.Factory(createCacheDataSource()) { dataSpec ->
             val mediaId = dataSpec.key ?: error("No media id")
             val chunk = chunkLengthFor(dataSpec)
+            guardCachedLength(mediaId, dataSpec.position)
 
             // Video-mode rendition: a `video:<id>` key resolves its video stream via the same
             // YTPlayerUtils path as audio (preferVideo=true), bypassing all the audio-only machinery —
