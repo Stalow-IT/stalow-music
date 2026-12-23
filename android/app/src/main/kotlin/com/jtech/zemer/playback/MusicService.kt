@@ -2427,6 +2427,14 @@ class MusicService :
         val (count, _) = refusals.compute(id) { _, prior ->
             if (prior == null || now - prior.second > 10 * 60_000L) 1 to now else (prior.first + 1) to prior.second
         }!!
+        if (count >= 2) refusedRecently[id] = now
+        val othersRefused = refusedRecently.count { (other, at) -> other != id && now - at < 10 * 60_000L }
+        if ((count >= 4 || (count >= 2 && othersRefused >= 1)) && now - lastSessionResetAt > 10 * 60_000L) {
+            startFreshYouTubeSession(
+                if (othersRefused >= 1) "YouTube refuses every link for several items" else "YouTube keeps refusing every link for $id",
+            )
+            return true
+        }
         if (count >= 2 && moveToVideoFile(id, "every source refuses its audio file (HTTP 403)")) return true
         if (count >= 6) {
             PlaybackReport.add("nothing plays for $id after $count refusals: going on to the next item")
@@ -2435,6 +2443,42 @@ class MusicService :
             return true
         }
         return false
+    }
+
+    // Stalow: items refused at least twice lately, and when the session with YouTube was last made anew.
+    private val refusedRecently = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private var lastSessionResetAt = 0L
+
+    /**
+     * Stalow: a report: everything was refused, every item from every source, for half an hour after the app was
+     * restarted; earlier the same day, the same failure had ended at once when the app restarted. So when refusals
+     * pile up, the app does what a restart does: a new session with YouTube (token and cipher made anew, the player
+     * JS fetched again, every link and source choice dropped), then the item starts again where it was. At most once
+     * in ten minutes.
+     */
+    private fun startFreshYouTubeSession(why: String) {
+        lastSessionResetAt = android.os.SystemClock.elapsedRealtime()
+        PlaybackReport.add("$why: starting a fresh session with YouTube, as restarting the app would")
+        refusals.clear()
+        refusedRecently.clear()
+        val wasPlaying = player.playWhenReady
+        val position = player.currentPosition
+        val hadItem = player.currentMediaItem != null
+        player.stop()
+        scope.launch(Dispatchers.IO) {
+            YTPlayerUtils.resetYouTubeSession()
+            songUrlCache.clear()
+            streamClientById.clear()
+            streamItagById.clear()
+            slowRecoveries.clear()
+            withContext(Dispatchers.Main) {
+                PlaybackReport.add("fresh session with YouTube ready")
+                if (!hadItem || player.currentMediaItem == null) return@withContext
+                player.seekTo(player.currentMediaItemIndex, position)
+                player.prepare()
+                player.playWhenReady = wasPlaying
+            }
+        }
     }
 
     /** Takes [id]'s sound from its video file from now on and restarts it in place. False when that is not possible. */
@@ -2523,12 +2567,18 @@ class MusicService :
         mergeAudioItagCache.clear()
         YTPlayerUtils.forgetAllStreamChoices()
         runCatching { progressiveAudioPrefs.edit().clear().apply() }
-        PlaybackReport.add("fresh start: $count saved items, every link and every source choice cleared")
-        if (item == null) return
-        player.seekTo(player.currentMediaItemIndex, position)
-        player.prepare()
-        player.playWhenReady = wasPlaying
-        Timber.d("Fresh start, ${item.mediaId} again at $position")
+        PlaybackReport.add("fresh start: $count saved items, every link and every source choice cleared; a fresh session with YouTube")
+        lastSessionResetAt = android.os.SystemClock.elapsedRealtime()
+        refusedRecently.clear()
+        scope.launch(Dispatchers.IO) {
+            YTPlayerUtils.resetYouTubeSession()
+            withContext(Dispatchers.Main) {
+                if (item == null || player.currentMediaItem == null) return@withContext
+                player.seekTo(player.currentMediaItemIndex, position)
+                player.prepare()
+                player.playWhenReady = wasPlaying
+            }
+        }
     }
 
     private fun recoverSlowStream(mediaId: String) {

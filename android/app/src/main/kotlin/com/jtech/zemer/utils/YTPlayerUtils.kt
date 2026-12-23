@@ -104,6 +104,16 @@ object YTPlayerUtils {
         webRemixFailedIds.clear()
     }
 
+    /**
+     * Stalow: a fresh session with YouTube, as a newly started app has: new token and cipher WebViews, the player JS
+     * fetched again, and every source and format choice forgotten.
+     */
+    suspend fun resetYouTubeSession() {
+        runCatching { poTokenGenerator.reset() }
+        runCatching { CipherDeobfuscator.resetForFreshSession() }
+        forgetAllStreamChoices()
+    }
+
     /** Stalow: Settings > Fresh start: every source and format choice made for an item is forgotten. */
     fun forgetAllStreamChoices() {
         webRemixFailedIds.clear()
@@ -492,6 +502,12 @@ object YTPlayerUtils {
             } else {
                 Timber.tag(TAG).d( "Status NOT OK for ${client.clientName}: ${streamPlayerResponse?.playabilityStatus?.status}, reason: ${streamPlayerResponse?.playabilityStatus?.reason}")
             }
+        }
+
+        // Stalow: the direct race only counts a checked link. Without this, a link every source had refused came back
+        // as a find ("unknown" source) and was played, refused again, for half an hour (a report).
+        if (directOnly && successClient == null) {
+            throw PlaybackException("No direct source passed the check for $videoId", null, PlaybackException.ERROR_CODE_REMOTE_ERROR)
         }
 
         if (streamPlayerResponse == null) {

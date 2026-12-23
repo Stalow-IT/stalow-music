@@ -305,6 +305,20 @@ object CipherDeobfuscator {
         return webView
     }
 
+    /**
+     * Stalow: the cipher as a newly started app has it: the WebView closed, the player JS fetched again and the
+     * player configs refreshed. For when YouTube refuses everything (a report: every item refused from every source
+     * for half an hour, while a restart of the app earlier the same day had played at once).
+     */
+    suspend fun resetForFreshSession() {
+        deobfuscateMutex.withLock {
+            closeWebView()
+            builtConfigEpoch = -1
+        }
+        runCatching { PlayerJsFetcher.invalidateCache() }
+        runCatching { PlayerConfigStore.refreshAfterStreamRejection() }
+    }
+
     private suspend fun closeWebView() {
         withContext(Dispatchers.Main) {
             runCatching { cipherWebView?.close() }

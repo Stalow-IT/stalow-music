@@ -23,6 +23,17 @@ class PoTokenGenerator {
     private var webPoTokenSessionPot: String? = null
     private var webPoTokenGenerator: PoTokenWebView? = null
 
+    /** Stalow: drops the token WebView and session token, so the next request makes them anew (a fresh session). */
+    suspend fun reset() {
+        webPoTokenGenLock.withLock {
+            runCatching { withContext(Dispatchers.Main) { webPoTokenGenerator?.close() } }
+            webPoTokenGenerator = null
+            webPoTokenSessionPot = null
+            webPoTokenSessionId = null
+            webViewBadImpl = false
+        }
+    }
+
     fun getWebClientPoToken(videoId: String, sessionId: String): PoTokenResult? {
         Timber.tag(TAG).d("getWebClientPoToken called: videoId=$videoId, sessionId=$sessionId")
         Timber.tag(TAG).d("WebView state: supported=$webViewSupported, badImpl=$webViewBadImpl")
