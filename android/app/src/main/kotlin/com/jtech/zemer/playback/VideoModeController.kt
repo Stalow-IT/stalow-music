@@ -207,9 +207,9 @@ class VideoModeController(
 
     // ---- Stalow: videos and podcasts start as video ------------------------
 
-    // The VideoFirstKey preference (default on), kept current by the collector in init{}.
+    // The VideoFirstKey preference (default off), kept current by the collector in init{}.
     @Volatile
-    private var videoFirst = true
+    private var videoFirst = false
     // The item video was last started for automatically: once per item, so leaving video (Audio only,
     // lyrics, an error) is never undone by the next availability recompute of the same item.
     private var autoStartedId: String? = null
@@ -280,10 +280,11 @@ class VideoModeController(
         }
     }
 
-    /** The player's Video / Audio only choice: switches now, and is remembered for the next videos and podcasts. */
+    /**
+     * The player's Video / Audio only choice: switches the item playing now. Stalow: no longer remembered for the
+     * next podcasts (the user asked for every podcast to start as audio); Settings > "Start as video" decides that.
+     */
     fun chooseVideo(video: Boolean) {
-        videoFirst = video
-        scope.launch { service.dataStore.edit { it[VideoFirstKey] = video } }
         setVideoMode(video, if (video) "you (Video)" else "you (Audio only)")
     }
 
@@ -331,7 +332,7 @@ class VideoModeController(
             }
         }
         scope.launch {
-            service.dataStore.data.map { it[VideoFirstKey] ?: true }.distinctUntilChanged().collect { videoFirst = it }
+            service.dataStore.data.map { it[VideoFirstKey] ?: false }.distinctUntilChanged().collect { videoFirst = it }
         }
         // The persisted default quality target (the Settings preference) — applies to NEW plays;
         // an in-player pick overrides it per item via qualityOverrides.

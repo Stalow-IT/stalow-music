@@ -80,7 +80,7 @@ fun PlayerSettings(
         defaultValue = VideoQualityLogic.AUTO
     )
     val (blockVideos, _) = rememberPreference(BlockVideosKey, defaultValue = false)
-    val (videoFirst, onVideoFirstChange) = rememberPreference(com.jtech.zemer.constants.VideoFirstKey, defaultValue = true)
+    val (videoFirst, onVideoFirstChange) = rememberPreference(com.jtech.zemer.constants.VideoFirstKey, defaultValue = false)
     val (persistentQueue, onPersistentQueueChange) = rememberPreference(
         PersistentQueueKey,
         defaultValue = true
