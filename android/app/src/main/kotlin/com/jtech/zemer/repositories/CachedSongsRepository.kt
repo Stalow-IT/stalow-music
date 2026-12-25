@@ -62,9 +62,10 @@ class CachedSongsRepository @Inject constructor(
         }
 
         val completeSongs = songs.filter { song ->
-            val contentLength = song.format?.contentLength
+            // Stalow: a format saved without a size (-1, e.g. the video file's sound) crashed the app here (a report).
+            val contentLength = song.format?.contentLength?.takeIf { it > 0 }
             contentLength != null &&
-                playerCache.isCached(song.song.id, 0, contentLength) &&
+                runCatching { playerCache.isCached(song.song.id, 0, contentLength) }.getOrDefault(false) &&
                 !song.song.isDownloaded
         }
 

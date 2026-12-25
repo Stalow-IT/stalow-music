@@ -2141,6 +2141,15 @@ class MusicService :
             return
         }
 
+        // Stalow: no link found within RESOLVE_GIVE_UP_MS (a search stuck right after the app started): do what a
+        // restart did in that report - a fresh session with YouTube, then the item again.
+        if (generateSequence<Throwable>(error) { it.cause }.take(10).any { it is java.net.SocketTimeoutException && it.message?.startsWith("no stream found within") == true } &&
+            android.os.SystemClock.elapsedRealtime() - lastSessionResetAt > 2 * 60_000L
+        ) {
+            startFreshYouTubeSession("finding a link took over ${RESOLVE_GIVE_UP_MS / 1000} s")
+            return
+        }
+
         // Check for expired URL (403 error) - needs immediate URL refresh. RELAY is excluded: a relay URL
         // is deterministic, so the YouTube cipher/URL-refresh path would re-resolve to the SAME url and 403
         // again, looping forever instead of advancing. A relay 403 falls through to the relay skip in
@@ -2444,6 +2453,8 @@ class MusicService :
         }
         return false
     }
+
+    private val resolveScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     // Stalow: items refused at least twice lately, and when the session with YouTube was last made anew.
     private val refusedRecently = java.util.concurrent.ConcurrentHashMap<String, Long>()
@@ -2999,7 +3010,9 @@ class MusicService :
             val playbackData = runBlocking(Dispatchers.IO) {
                 // Stalow: when the normal resolution is slow (cipher/token warming up: 77 s in a report), a second one
                 // from the direct sources runs alongside it, and the first stream found plays.
-                val normal = async {
+                // On their own scope, not this runBlocking's: a search stuck in a blocking call must not keep the
+                // player's loader waiting after it was given up.
+                val normal = resolveScope.async {
                     YTPlayerUtils.playerResponseForPlayback(
                         mediaId,
                         audioQuality = audioQuality,
@@ -3009,7 +3022,7 @@ class MusicService :
                 }
                 kotlinx.coroutines.withTimeoutOrNull(SLOW_RESOLVE_MS) { normal.await() }?.let { return@runBlocking it }
                 PlaybackReport.add("finding a stream for $mediaId takes over ${SLOW_RESOLVE_MS / 1000} s: also trying a direct source")
-                val direct = async {
+                val direct = resolveScope.async {
                     YTPlayerUtils.playerResponseForPlayback(
                         mediaId,
                         audioQuality = audioQuality,
@@ -3018,11 +3031,18 @@ class MusicService :
                         preferAudioItag = savedItag,
                     )
                 }
-                val (first, other) = kotlinx.coroutines.selects.select {
-                    normal.onAwait { it to direct }
-                    direct.onAwait { it to normal }
-                }
-                val result = if (first.isSuccess) first else other.await().takeIf { it.isSuccess } ?: first
+                // Stalow: never longer than RESOLVE_GIVE_UP_MS in all. A report: right after the app started, neither
+                // search finished in over a minute, the song sat silent and Refresh could not reach it; after a restart
+                // the same song played in 3 s. Giving up lets the player's error handling start a new search.
+                val result = kotlinx.coroutines.withTimeoutOrNull(RESOLVE_GIVE_UP_MS - SLOW_RESOLVE_MS) {
+                    val (first, other) = kotlinx.coroutines.selects.select {
+                        normal.onAwait { it to direct }
+                        direct.onAwait { it to normal }
+                    }
+                    if (first.isSuccess) first else other.await().takeIf { it.isSuccess } ?: first
+                } ?: Result.failure<YTPlayerUtils.PlaybackData>(
+                    java.net.SocketTimeoutException("no stream found within ${RESOLVE_GIVE_UP_MS / 1000} s"),
+                )
                 normal.cancel()
                 direct.cancel()
                 result
@@ -4071,6 +4091,7 @@ class MusicService :
         const val SLOW_TRIES_RESET_MS = 5 * 60_000L
         /** After this, a second resolution from the direct sources runs alongside a slow normal one. */
         const val SLOW_RESOLVE_MS = 6_000L
+        const val RESOLVE_GIVE_UP_MS = 30_000L
         const val REFRESH_DEBOUNCE_MS = 4_000L
         // How long after a video→audio revert a player error is treated as the revert's own transient
         // re-prepare failure (recover via URL refresh) rather than a normal unrecoverable error.
